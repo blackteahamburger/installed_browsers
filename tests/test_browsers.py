@@ -1,5 +1,6 @@
 """Check public API dispatch and the host integration."""
 
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -64,3 +65,24 @@ def test_host_inventory() -> None:
             assert location.is_dir()
         else:
             assert location.is_file()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(sys.platform != OS.WINDOWS, reason="Requires the Windows registry")
+def test_windows_inventory_agrees_with_queries() -> None:
+    from installed_browsers.windows import POSSIBLE_BROWSER_NAMES
+
+    first: dict[str, api.Browser] = {}
+    paths: set[Path] = set()
+    for browser in api.browsers():
+        path = Path(browser["location"])
+        assert path not in paths
+        paths.add(path)
+        if browser["name"] != "unknown":
+            first.setdefault(browser["name"], browser)
+
+    for name in POSSIBLE_BROWSER_NAMES:
+        assert api.do_i_have_installed(name) == (name in first)
+        if name in first:
+            assert api.give_me_details_of(name) == first[name]
+            assert api.get_version_of(name) == {"version": first[name]["version"]}
