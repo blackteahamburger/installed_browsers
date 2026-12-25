@@ -112,8 +112,7 @@ def give_me_details_of(name: str) -> Optional[Browser | str]:
         case OS.LINUX:
             return linux.get_details_of(name) or "Browser is not installed."
         case OS.MAC:
-            for found in (entity for entity in mac.get_details_of(name) if entity is not None):
-                return found
+            return mac.get_details_of(name) or "Browser is not installed."
         case OS.WINDOWS:
             for found in windows.get_details_of(name):
                 # if found:

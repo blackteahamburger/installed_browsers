@@ -1,163 +1,129 @@
 import os
 import plistlib
 import subprocess
+from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Any, Iterator, NamedTuple
+from xml.parsers.expat import ExpatError
 
-from .common import Browser, Version
-
-# tuple of possible browsers
-POSSIBLE_BROWSERS = (
-    ("chrome", "com.google.Chrome", "KSVersion"),
-    ("chrome-canary", "com.google.Chrome.canary", "KSVersion"),
-    ("chromium", "org.chromium.Chromium", "CFBundleShortVersionString"),
-    ("firefox", "org.mozilla.firefox", "CFBundleShortVersionString"),
-    ("firefox-developer", "org.mozilla.firefoxdeveloperedition", "CFBundleShortVersionString"),
-    ("firefox-nightly", "org.mozilla.nightly", "CFBundleShortVersionString"),
-    ("safari", "com.apple.Safari", "CFBundleShortVersionString"),
-    ("opera", "com.operasoftware.Opera", "CFBundleVersion"),
-    ("opera-beta", "com.operasoftware.OperaNext", "CFBundleVersion"),
-    ("opera-developer", "com.operasoftware.OperaDeveloper", "CFBundleVersion"),
-    ("msedge", "com.microsoft.edgemac", "CFBundleVersion"),
-    ("msedge-beta", "com.microsoft.edgemac.Beta", "CFBundleVersion"),
-    ("msedge-dev", "com.microsoft.edgemac.Dev", "CFBundleVersion"),
-    ("msedge-canary", "com.microsoft.edgemac.Canary", "CFBundleVersion"),
-    ("brave", "com.brave.Browser", "CFBundleVersion"),
-    ("brave-beta", "com.brave.Browser.beta", "CFBundleVersion"),
-    ("brave-nightly", "com.brave.Browser.nightly", "CFBundleVersion"),
-    ("vivaldi-stable", "com.vivaldi.Vivaldi", "CFBundleVersion"),
-    ("vivaldi-snapshot", "com.vivaldi.Vivaldi.snapshot", "CFBundleVersion"),
-    ("min", "com.electron.min", "CFBundleVersion"),
-    ("kosmik", "paris.lithium.kosmik", "CFBundleShortVersionString"),
-    ("pale-moon", "org.mozilla.pale*", "CFBundleShortVersionString"),
-    ("arc", "company.thebrowser.Browser", "CFBundleShortVersionString"),
-    ("shift", "com.shift.browser", "CFBundleShortVersionString"),
-    ("duckduckgo", "com.duckduckgo.mobile.ios", "CFBundleShortVersionString")
-)
+from .common import NO_DEFAULT_BROWSER, Browser
 
 
-# get all installed browsers
-def browsers() -> Iterator[Browser]:
-    for browser, bundle_id, version_string in POSSIBLE_BROWSERS:
-        paths = subprocess.getoutput(f'mdfind "kMDItemCFBundleIdentifier == {bundle_id}"').splitlines()
-        for path in paths:
-            with open(os.path.join(path, "Contents/Info.plist"), "rb") as f:
-                plist = plistlib.load(f)
-                executable_name = plist.get("CFBundleExecutable")
-                executable = os.path.join(path, "Contents/MacOS", executable_name)
-                description = plist.get("CFBundleDisplayName") or plist.get("CFBundleName", browser)
-                version = plist[version_string]
-                yield Browser(
-                    name=browser,
-                    description=description,
-                    version=version,
-                    location=executable if browser != "safari" else path
-                )
+class _Bundle(NamedTuple):
+    identifier: str
+    description: str
+    version_key: str = "CFBundleShortVersionString"
 
 
-# get default browser
-def what_is_the_default_browser() -> Optional[str]:
-    PREFERENCES = (
-        Path.home()
-        / "Library"
-        / "Preferences"
-        / "com.apple.LaunchServices/com.apple.launchservices.secure.plist"
-    )
+POSSIBLE_BROWSERS = {
+    "chrome": _Bundle("com.google.Chrome", "Google Chrome", "KSVersion"),
+    "chrome-canary": _Bundle("com.google.Chrome.canary", "Google Chrome Canary", "KSVersion"),
+    "chromium": _Bundle("org.chromium.Chromium", "Chromium"),
+    "firefox": _Bundle("org.mozilla.firefox", "Firefox"),
+    "firefox-developer": _Bundle("org.mozilla.firefoxdeveloperedition", "Firefox Developer Edition"),
+    "firefox-nightly": _Bundle("org.mozilla.nightly", "Firefox Nightly"),
+    "safari": _Bundle("com.apple.Safari", "Safari"),
+    "opera": _Bundle("com.operasoftware.Opera", "Opera", "CFBundleVersion"),
+    "opera-beta": _Bundle("com.operasoftware.OperaNext", "Opera Beta", "CFBundleVersion"),
+    "opera-developer": _Bundle("com.operasoftware.OperaDeveloper", "Opera Developer", "CFBundleVersion"),
+    "msedge": _Bundle("com.microsoft.edgemac", "Microsoft Edge", "CFBundleVersion"),
+    "msedge-beta": _Bundle("com.microsoft.edgemac.Beta", "Microsoft Edge Beta", "CFBundleVersion"),
+    "msedge-dev": _Bundle("com.microsoft.edgemac.Dev", "Microsoft Edge Dev", "CFBundleVersion"),
+    "msedge-canary": _Bundle("com.microsoft.edgemac.Canary", "Microsoft Edge Canary", "CFBundleVersion"),
+    "brave": _Bundle("com.brave.Browser", "Brave Browser", "CFBundleVersion"),
+    "brave-beta": _Bundle("com.brave.Browser.beta", "Brave Browser Beta", "CFBundleVersion"),
+    "brave-nightly": _Bundle("com.brave.Browser.nightly", "Brave Browser Nightly", "CFBundleVersion"),
+    "vivaldi-stable": _Bundle("com.vivaldi.Vivaldi", "Vivaldi", "CFBundleVersion"),
+    "vivaldi-snapshot": _Bundle("com.vivaldi.Vivaldi.snapshot", "Vivaldi Snapshot", "CFBundleVersion"),
+    "min": _Bundle("com.electron.min", "Min", "CFBundleVersion"),
+    "kosmik": _Bundle("paris.lithium.kosmik", "Kosmik"),
+    "pale-moon": _Bundle("org.mozilla.pale*", "Pale Moon"),
+    "arc": _Bundle("company.thebrowser.Browser", "Arc"),
+    "shift": _Bundle("com.shift.browser", "Shift Browser"),
+    "duckduckgo": _Bundle("com.duckduckgo.mobile.ios", "DuckDuckGo"),
+}
 
-    SUPPORTED_BROWSERS = {
-        "": "No browser is set to default.",
-        "com.google.chrome": "Google Chrome",
-        "com.google.chrome.canary": "Google Chrome Canary",
-        "org.chromium.chromium": "Chromium",
-        "org.mozilla.firefox": "Firefox",
-        "org.mozilla.firefoxdeveloperedition": "Firefox Developer Edition",
-        "org.mozilla.nightly": "Firefox Nightly",
-        "com.apple.safari": "Safari",
-        "com.operasoftware.opera": "Opera",
-        "com.operasoftware.operanext": "Opera Beta",
-        "com.operasoftware.operadeveloper": "Opera Developer",
-        "com.microsoft.edgemac": "Microsoft Edge",
-        "com.microsoft.edgemac.beta": "Microsoft Edge Beta",
-        "com.microsoft.edgemac.dev": "Microsoft Edge Dev",
-        "com.microsoft.edgemac.canary": "Microsoft Edge Canary",
-        "com.brave.browser": "Brave Browser",
-        "com.brave.browser.beta": "Brave Browser Beta",
-        "com.brave.browser.nightly": "Brave Browser Nightly",
-        "com.vivaldi.vivaldi": "Vivaldi",
-        "com.vivaldi.vivaldi.snapshot": "Vivaldi Snapshot",
-        "com.electron.min": "Min",
-        "paris.lithium.kosmik": "Kosmik",
-        "org.mozilla.pale moon": "Pale Moon",
-        "company.thebrowser.browser": "Arc",
-        "com.shift.browser": "Shift Browser",
-        "com.duckduckgo.mobile.ios": "DuckDuckGo"
-    }
 
-    with PREFERENCES.open("rb") as config_file:
-        configuration = plistlib.load(config_file)
+def _load_plist(path: Path) -> dict[str, Any]:
+    try:
+        with path.open("rb") as file:
+            data = plistlib.load(file)
+    except (OSError, ValueError, ExpatError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
-    default_browser = "No browser is set to default."
-    for handler in configuration["LSHandlers"]:
-        if handler.get("LSHandlerURLScheme") == "https":
-            role = handler["LSHandlerRoleAll"]
-            if role not in SUPPORTED_BROWSERS:
-                default_browser = "Default browser is not supported."
+
+def _text(data: dict[str, Any], *keys: str) -> str:
+    for key in keys:
+        value = data.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
+def _find_bundles(name: str, bundle: _Bundle) -> Iterator[Browser]:
+    query = f'kMDItemCFBundleIdentifier ==[c] "{bundle.identifier}"'
+    try:
+        result = subprocess.run(["mdfind", query], check=True, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return
+
+    for path in result.stdout.splitlines():
+        # Spotlight may still index a deleted or replaced application.
+        contents = Path(path) / "Contents"
+        info = _load_plist(contents / "Info.plist")
+        identifier = _text(info, "CFBundleIdentifier")
+        if not fnmatchcase(identifier.casefold(), bundle.identifier.casefold()):
+            continue
+        filename = _text(info, "CFBundleExecutable")
+        if not filename or Path(filename).name != filename:
+            continue
+        executable = contents / "MacOS" / filename
+        try:
+            if not executable.is_file() or not os.access(executable, os.X_OK):
                 continue
-            default_browser = SUPPORTED_BROWSERS[role]
-            for name, bundle_id, version_string in (browser_record for browser_record in POSSIBLE_BROWSERS
-                                                    if browser_record[1].lower() == role):
-                # configuration plist is not updated when a default browser is deleted from system
-                # default browser should be checked if it is really installed
-                if not do_i_have_installed(name):
-                    default_browser = "No browser is set to default."
-    return default_browser
+        except OSError:
+            continue
+
+        yield Browser(
+            name=name,
+            description=_text(info, "CFBundleDisplayName", "CFBundleName") or bundle.description,
+            version=_text(info, bundle.version_key, "CFBundleShortVersionString", "CFBundleVersion"),
+            location=path if name == "safari" else str(executable),
+        )
 
 
-# check if the given browser is installed
-def do_i_have_installed(name):
-    for browser, bundle_id, version_string in (browser_record for browser_record in POSSIBLE_BROWSERS
-                                               if browser_record[0] == name):
-        paths = subprocess.getoutput(f'mdfind "kMDItemCFBundleIdentifier == {bundle_id}"').splitlines()
-        for path in paths:
-            with open(os.path.join(path, "Contents/Info.plist"), "rb") as f:
-                plist = plistlib.load(f)
-                executable_name = plist.get("CFBundleExecutable")
-                if executable_name:
-                    return True
-    return False
+def browsers() -> Iterator[Browser]:
+    for name, bundle in POSSIBLE_BROWSERS.items():
+        yield from _find_bundles(name, bundle)
 
 
-# get details of a browser
-def get_details_of(name) -> Optional[Browser]:
-    for browser, bundle_id, version_string in (browser_record for browser_record in POSSIBLE_BROWSERS
-                                               if browser_record[0] == name):
-        paths = subprocess.getoutput(f'mdfind "kMDItemCFBundleIdentifier == {bundle_id}"').splitlines()
-        for path in paths:
-            with open(os.path.join(path, "Contents/Info.plist"), "rb") as f:
-                plist = plistlib.load(f)
-                executable_name = plist.get("CFBundleExecutable")
-                executable = os.path.join(path, "Contents/MacOS", executable_name)
-                description = plist.get("CFBundleDisplayName") or plist.get("CFBundleName", browser)
-                version = plist[version_string]
-                yield Browser(
-                    name=browser,
-                    description=description,
-                    version=version,
-                    location=executable if browser != "safari" else path
-                )
-    yield "Browser is not installed."
+def get_details_of(name: str) -> Browser | None:
+    if name == "vivaldi":
+        name = "vivaldi-stable"
+    bundle = POSSIBLE_BROWSERS.get(name)
+    return next(_find_bundles(name, bundle), None) if bundle else None
 
 
-# retrieve browser version
-def get_version_of(name) -> Optional[Version]:
-    for browser, bundle_id, version_string in (browser_record for browser_record in POSSIBLE_BROWSERS
-                                               if browser_record[0] == name):
-        paths = subprocess.getoutput(f'mdfind "kMDItemCFBundleIdentifier == {bundle_id}"').splitlines()
-        for path in paths:
-            with open(os.path.join(path, "Contents/Info.plist"), "rb") as f:
-                plist = plistlib.load(f)
-                version = plist[version_string]
-                yield Version(
-                    version=version
-                )
-    yield "Browser is not installed."
+def do_i_have_installed(name: str) -> bool:
+    return get_details_of(name) is not None
+
+
+def what_is_the_default_browser() -> str:
+    preferences = Path.home() / "Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist"
+    handlers = _load_plist(preferences).get("LSHandlers")
+    if not isinstance(handlers, list):
+        return NO_DEFAULT_BROWSER
+
+    for handler in reversed(handlers):
+        if not isinstance(handler, dict) or handler.get("LSHandlerURLScheme") != "https":
+            continue
+        role = _text(handler, "LSHandlerRoleAll").casefold()
+        if not role:
+            continue
+        for name, bundle in POSSIBLE_BROWSERS.items():
+            if fnmatchcase(role, bundle.identifier.casefold()):
+                # LaunchServices may retain a handler after the application was removed.
+                return bundle.description if do_i_have_installed(name) else NO_DEFAULT_BROWSER
+        return "Default browser is not supported."
+    return NO_DEFAULT_BROWSER
