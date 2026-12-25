@@ -148,6 +148,76 @@ def test_single_browser_prefers_user_and_skips_unrelated_versions(registry: Regi
     assert all(tree == "user" and path.startswith(CLIENTS) for tree, path, _ in registry.opened)
 
 
+@pytest.mark.parametrize(
+    ("user_name", "machine_name"), [("Edge Personal", "Microsoft Edge"), ("Microsoft Edge", "Google Chrome")]
+)
+def test_queries_agree_when_registrations_disagree_on_name(
+    registry: Registry, user_name: str, machine_name: str
+) -> None:
+    registry.clients("user", [dict(EDGE, description=user_name)])
+    registry.clients("machine", [dict(EDGE, description=machine_name)])
+    assert list(windows.browsers()) == [EDGE]
+    assert windows.do_i_have_installed("msedge") is True
+    assert windows.get_details_of("msedge") == EDGE
+    assert windows.do_i_have_installed("chrome") is False
+    assert windows.get_details_of("chrome") is None
+
+
+def test_alias_does_not_change_which_installation_is_first(registry: Registry) -> None:
+    machine_edge = dict(EDGE, location=r"C:\Machine\msedge.exe")
+    alias = dict(machine_edge, description="Edge Personal")
+    registry.clients("user", [alias, EDGE])
+    registry.clients("machine", [machine_edge])
+    assert list(windows.browsers()) == [EDGE, machine_edge]
+    assert windows.get_details_of("msedge") == EDGE
+
+
+@pytest.mark.parametrize(
+    ("group", "associations", "expected"),
+    [
+        ("FileAssociations", {".pdf": "Drive.pdf", ".mp4": "Drive.mp4"}, []),
+        ("URLAssociations", {"mailto": "Mail"}, []),
+        ("URLAssociations", {"http": "", "https": None}, []),
+        ("URLAssociations", {"http": "Web"}, [OTHER]),
+        ("URLAssociations", {"https": "Web"}, [OTHER]),
+        ("FileAssociations", {".html": "Web"}, [OTHER]),
+        ("FileAssociations", {".htm": "Web"}, [OTHER]),
+    ],
+)
+def test_unknown_client_capabilities(
+    registry: Registry, group: str, associations: dict[str, str | None], expected: list[Record]
+) -> None:
+    registry.clients("user", [OTHER])
+    capabilities = rf"{CLIENTS}\Browser0\Capabilities"
+    registry.keys["user", capabilities] = {}
+    registry.keys["user", rf"{capabilities}\{group}"] = associations
+    assert list(windows.browsers()) == expected
+
+
+def test_inaccessible_capabilities_do_not_hide_other_clients(
+    registry: Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry.clients("user", [OTHER, EDGE])
+    open_key = registry.OpenKey
+
+    def open_accessible_key(
+        tree: str | RegistryKey, path: str, access: int = Registry.KEY_READ
+    ) -> nullcontext[RegistryKey]:
+        if path.endswith(r"\Capabilities"):
+            raise PermissionError(path)
+        return open_key(tree, path, access)
+
+    monkeypatch.setattr(registry, "OpenKey", open_accessible_key)
+    assert list(windows.browsers()) == [EDGE]
+
+
+def test_none_does_not_select_first_installation(registry: Registry) -> None:
+    registry.clients("user", [EDGE])
+    assert windows.do_i_have_installed(None) is False  # type: ignore[arg-type]
+    assert windows.get_details_of(None) is None  # type: ignore[arg-type]
+    registry.version.assert_not_called()
+
+
 def test_missing_registrations(registry: Registry) -> None:
     assert windows.what_is_the_default_browser() == NO_DEFAULT
     assert windows.do_i_have_installed("msedge") is False

@@ -101,6 +101,10 @@ pip install installed_browsers
 
 ## usage
 Use the `name` field returned by `browsers()` as the key for single-browser queries.
+On Windows, `"unknown"` marks an unrecognized client. Use its `description` and `location` directly
+from the list. Multiple clients can share this label, so single-browser queries ignore it.
+When registrations point to the same executable, Windows prefers a recognized name, then a user
+registration over a machine-wide registration.
 Linux and macOS also accept `vivaldi` for `vivaldi-stable`. Windows uses `vivaldi` for both channels.
 
 If a browser is missing, `do_i_have_installed()` returns `False` and the details and version queries return

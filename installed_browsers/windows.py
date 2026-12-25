@@ -134,11 +134,31 @@ def _subkeys(tree: int, path: str, access: int) -> Iterator[tuple[Any, str]]:
         return
 
 
-def _registered_clients(tree: int, access: int, wanted: str | None) -> Iterator[tuple[str, str]]:
+def _has_web_associations(key: Any, subkey: str) -> bool:
+    # Legacy clients can register without Capabilities. Some file handlers
+    # register here too, but advertise only unrelated formats such as PDF.
+    try:
+        with winreg.OpenKey(key, rf"{subkey}\Capabilities") as caps:
+            for group, names in (("URLAssociations", ("http", "https")), ("FileAssociations", (".htm", ".html"))):
+                try:
+                    with winreg.OpenKey(caps, group) as associations:
+                        if any(_string(associations, name) for name in names):
+                            return True
+                except OSError:
+                    continue
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _registered_clients(tree: int, access: int, include_unknown: bool) -> Iterator[tuple[str, str]]:
     for key, subkey in _subkeys(tree, _CLIENTS, access):
         description = _default_value(key, subkey) or subkey
-        if wanted is not None and wanted != description:
-            continue
+        if description not in POSSIBLE_BROWSERS:
+            if not include_unknown or not _has_web_associations(key, subkey):
+                continue
         path = _executable(_default_value(key, rf"{subkey}\{_OPEN_COMMAND}"))
         if path:
             yield description, path
@@ -159,20 +179,45 @@ def _appx_browser(key: Any, app_id: str) -> tuple[str, str] | None:
     return (description, path) if path else None
 
 
-def _installations(name: str | None = None) -> Iterator[tuple[str, str]]:
-    """Resolve valid installations in the same order for every query, without reading versions."""
-    if name is not None and name not in POSSIBLE_BROWSER_NAMES:
-        return
-    wanted = POSSIBLE_BROWSER_NAMES[name] if name is not None else None
-    yield from _registered_clients(winreg.HKEY_CURRENT_USER, winreg.KEY_READ, wanted)
+def _registrations(include_unknown: bool, include_appx: bool) -> Iterator[tuple[str, str]]:
+    yield from _registered_clients(winreg.HKEY_CURRENT_USER, winreg.KEY_READ, include_unknown)
     view = winreg.KEY_WOW64_32KEY if platform.architecture()[0] == OS.WIN32 else winreg.KEY_WOW64_64KEY
-    yield from _registered_clients(winreg.HKEY_LOCAL_MACHINE, winreg.KEY_READ | view, wanted)
-    if name is None or name == "duckduckgo":
+    yield from _registered_clients(winreg.HKEY_LOCAL_MACHINE, winreg.KEY_READ | view, include_unknown)
+    if include_appx:
         for key, subkey in _subkeys(winreg.HKEY_CURRENT_USER, _CLASSES, winreg.KEY_READ):
             if subkey.startswith("AppX"):
                 app = _appx_browser(key, subkey)
                 if app:
                     yield app
+
+
+def _identity(path: str) -> str:
+    return ntpath.normcase(ntpath.normpath(path))
+
+
+def _installations(*, include_unknown: bool = False, include_appx: bool = False) -> Iterator[tuple[str, str]]:
+    """Prefer the first known registration per executable, then the first unknown one."""
+    by_path: dict[str, tuple[str, str]] = {}
+    for description, path in _registrations(include_unknown, include_appx):
+        identity = _identity(path)
+        if identity in by_path:
+            if by_path[identity][0] in POSSIBLE_BROWSERS or description not in POSSIBLE_BROWSERS:
+                continue
+            # Keep the order of the winning registrations for first-match queries.
+            del by_path[identity]
+        by_path[identity] = description, path
+        if not include_unknown:
+            # A known result cannot be superseded. Single queries can stop here.
+            yield description, path
+    if include_unknown:
+        yield from by_path.values()
+
+
+def _find(name: str) -> tuple[str, str] | None:
+    if not isinstance(name, str) or name not in POSSIBLE_BROWSER_NAMES:
+        return None
+    wanted = POSSIBLE_BROWSER_NAMES[name]
+    return next((item for item in _installations(include_appx=name == "duckduckgo") if item[0] == wanted), None)
 
 
 def _details(description: str, path: str) -> Browser:
@@ -185,21 +230,17 @@ def _details(description: str, path: str) -> Browser:
 
 
 def browsers() -> Iterator[Browser]:
-    """Yield each distinct installation once, preferring user registrations."""
-    seen: set[str] = set()
-    for description, path in _installations():
-        identity = ntpath.normcase(ntpath.normpath(path))
-        if identity not in seen:
-            seen.add(identity)
-            yield _details(description, path)
+    """Yield each distinct installation once, preferring recognized browser names."""
+    for description, path in _installations(include_unknown=True, include_appx=True):
+        yield _details(description, path)
 
 
 def do_i_have_installed(name: str) -> bool:
-    return next(_installations(name), None) is not None
+    return _find(name) is not None
 
 
 def get_details_of(name: str) -> Browser | None:
-    installation = next(_installations(name), None)
+    installation = _find(name)
     return _details(*installation) if installation else None
 
 
