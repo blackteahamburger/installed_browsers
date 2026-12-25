@@ -28,7 +28,7 @@ def directories(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, 
     user, system = tmp_path / "user", tmp_path / "system"
     user.mkdir()
     system.mkdir()
-    monkeypatch.setattr(api.linux, "BROWSER_LOCATIONS", (str(user), str(system)))
+    monkeypatch.setattr("installed_browsers.linux.BROWSER_LOCATIONS", (str(user), str(system)))
     monkeypatch.setenv("PATH", str(tmp_path))
     return user, system
 

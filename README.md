@@ -61,7 +61,9 @@ A simple python library to help you identify the installed browsers in your host
 + min
 + arc [^2]
 + kosmik [^2]
-+ pale moon [^1]  
++ pale moon [^1]
++ shift [^1]
++ DuckDuckGo [^1]
 [^1]: only for mac and windows
 [^2]: only for mac
 [^3]: only for windows
@@ -95,12 +97,20 @@ pip install installed_browsers
 ```
 
 ## usage
+Use the `name` field returned by `browsers()` as the key for single-browser queries.
+Linux and macOS also accept `vivaldi` for `vivaldi-stable`. Windows uses `vivaldi` for both channels.
+
+If a browser is missing, `do_i_have_installed()` returns `False` and the details and version queries return
+`"Browser is not installed."`. An installed browser with an unreadable version has an empty `version` string.
+If several installations match, the details and version queries use the first matching installation.
+
 ### import
 ```python
 import installed_browsers
 ```
 ### identify installed browsers
-Returns an iterator of dictionary of browser key and information.
+Yields one dictionary per detected browser installation. The `location` field contains the executable path
+without startup arguments. For Safari it contains the application bundle path.
 ```python
 import installed_browsers
 
@@ -109,10 +119,11 @@ print(list(installed_browsers.browsers()))
 #### output
 ```
 [{'name': 'chrome', 'description': 'Google Chrome', 'version': '123.0.6312.58', 'location': '/usr/bin/google-chrome-stable'},
-{'name': 'firefox', 'description': 'Firefox Web Browser', 'version': '124.0', 'location': 'firefox'}]
+{'name': 'firefox', 'description': 'Firefox Web Browser', 'version': '124.0', 'location': '/usr/bin/firefox'}]
 ```
 ### identify default browser
-Returns default browser description.
+Returns the default browser description. If no default is set or its configuration is missing,
+the result is `"No browser is set to default."`.
 ```python
 import installed_browsers
 
@@ -134,7 +145,7 @@ print(installed_browsers.do_i_have_installed("chrome"))
 True
 ```
 ### get specific browser details
-Returns a dictionary containing browser name, description, desktop version and location.
+Returns a dictionary containing the browser name, description, version and location.
 ```python
 import installed_browsers
 

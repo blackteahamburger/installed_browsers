@@ -45,3 +45,7 @@ def test_unsupported_platform(monkeypatch: pytest.MonkeyPatch) -> None:
             "location": "",
         }
     ]
+    assert api.do_i_have_installed("chrome") is False
+    assert api.what_is_the_default_browser() == "No browser is set to default."
+    assert api.give_me_details_of("chrome") == "Browser is not installed."
+    assert api.get_version_of("chrome") == "Browser is not installed."

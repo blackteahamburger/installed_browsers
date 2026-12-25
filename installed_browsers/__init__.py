@@ -1,143 +1,79 @@
+"""Identify browsers registered with the host operating system."""
+
 import sys
-from typing import Iterator, Optional
-from .common import Browser, Version, OS
+from collections.abc import Iterator
+from typing import Protocol
 
-match sys.platform:
-    case OS.LINUX:
-        from . import linux
-    case OS.MAC:
-        from . import mac
-    case OS.WINDOWS:
-        from . import windows
+from .common import NO_DEFAULT_BROWSER, OS, Browser, Version
 
-__all__ = ["Browser",
-           "browsers",
-           "what_is_the_default_browser",
-           "do_i_have_installed",
-           "give_me_details_of",
-           "get_version_of"]
+__all__ = [
+    "Browser",
+    "browsers",
+    "what_is_the_default_browser",
+    "do_i_have_installed",
+    "give_me_details_of",
+    "get_version_of",
+]
 
 
-# get all installed browsers
-def browsers() -> Iterator[Browser]:
-    """
-    Iterates over installed browsers.\n
-    Locally installed browser versions (portable) are not considered.
+class _Backend(Protocol):
+    def browsers(self) -> Iterator[Browser]: ...
+    def what_is_the_default_browser(self) -> str: ...
+    def do_i_have_installed(self, name: str) -> bool: ...
+    def get_details_of(self, name: str) -> Browser | None: ...
 
-    :return: Iterator of dictionary of browser key and information.
-    """
+
+def _backend() -> _Backend | None:
     match sys.platform:
         case OS.LINUX:
-            yield from linux.browsers()
+            from . import linux
+
+            return linux
         case OS.MAC:
-            yield from mac.browsers()
+            from . import mac
+
+            return mac
         case OS.WINDOWS:
-            yield from windows.browsers()
+            from . import windows
+
+            return windows
         case _:
-            yield Browser(
-                name="exception", description="This operating system is not yet supported.", version="", location=""
-            )
+            return None
 
 
-# get default browser
-def what_is_the_default_browser():
-    """
-    Shows the default browser in system - if there is any.
-
-    :return: Default browser description.
-    """
-    match sys.platform:
-        case OS.LINUX:
-            return linux.what_is_the_default_browser()
-        case OS.MAC:
-            return mac.what_is_the_default_browser()
-        case OS.WINDOWS:
-            return windows.what_is_the_default_browser()
+def browsers() -> Iterator[Browser]:
+    """Yield registered browsers, excluding portable installations."""
+    backend = _backend()
+    if backend is None:
+        yield Browser(
+            name="exception", description="This operating system is not yet supported.", version="", location=""
+        )
+    else:
+        yield from backend.browsers()
 
 
-# check if the given browser is installed
-def do_i_have_installed(name: str):
-    """
-    Checks if the provided browser is installed in system.
-
-    Parameters:
-                Possible browser entries / parameters\n
-                for Linux:\n
-                chrome, chromium, firefox, opera, opera-beta, opera-developer, msedge, msedge-beta, msedge-dev
-                brave, brave-beta, brave-nightly, vivaldi, vivaldi-snapshot, min\n
-                for macOS:\n
-                chrome, chrome-canary, chromium, firefox, firefox-developer, firefox-nightly,
-                safari, opera, opera-beta, opera-developer, msedge, msedge-beta, msedge-dev, msedge-canary,
-                brave, brave-beta, brave-nightly, vivaldi, vivaldi-snapshot, min, arc, kosmik, pale-moon\n
-                for Windows:\n
-                chrome, chrome-canary, chromium, firefox, firefox-developer, firefox-nightly,
-                opera-stable, opera-beta, opera-developer, msedge, msedge-beta, msedge-dev, msedge-canary, msie,
-                brave, brave-beta, brave-nightly, vivaldi, min, pale-moon
-    :return: True or False depending on the browser is installed or not.
-    """
-    match sys.platform:
-        case OS.LINUX:
-            return linux.do_i_have_installed(name)
-        case OS.MAC:
-            return mac.do_i_have_installed(name)
-        case OS.WINDOWS:
-            return windows.do_i_have_installed(name)
+def what_is_the_default_browser() -> str:
+    """Return the default browser description or a message if unavailable."""
+    backend = _backend()
+    return backend.what_is_the_default_browser() if backend else NO_DEFAULT_BROWSER
 
 
-# retrieve browser details
-def give_me_details_of(name: str) -> Optional[Browser | str]:
-    """
-    Retrieve browser details if the provided browser is installed in system.\n
-    Browser details are: name\n
-                         description\n
-                         version\n
-                         location\n
-
-    Parameters:
-                Possible browser entries / parameters\n
-                for Linux:\n
-                chrome, chromium, firefox, opera, opera-beta, opera-developer, msedge, msedge-beta, msedge-dev
-                brave, brave-beta, brave-nightly, vivaldi, vivaldi-snapshot, min\n
-                for macOS:\n
-                chrome, chrome-canary, chromium, firefox, firefox-developer, firefox-nightly,
-                safari, opera, opera-beta, opera-developer, msedge, msedge-beta, msedge-dev, msedge-canary,
-                brave, brave-beta, brave-nightly, vivaldi, vivaldi-snapshot, min, arc, kosmik, pale-moon\n
-                for Windows:\n
-                chrome, chrome-canary, chromium, firefox, firefox-developer, firefox-nightly,
-                opera-stable, opera-beta, opera-developer, msedge, msedge-beta, msedge-dev, msedge-canary, msie,
-                brave, brave-beta, brave-nightly, vivaldi, min, pale-moon
-    :return: Dictionary containing browser name, description, desktop version and location.
-    """
-    match sys.platform:
-        case OS.LINUX:
-            return linux.get_details_of(name) or "Browser is not installed."
-        case OS.MAC:
-            return mac.get_details_of(name) or "Browser is not installed."
-        case OS.WINDOWS:
-            return windows.get_details_of(name) or "Browser is not installed."
+def do_i_have_installed(name: str) -> bool:
+    """Check a browser key such as 'chrome' or 'firefox' without running a version probe."""
+    backend = _backend()
+    return backend is not None and backend.do_i_have_installed(name)
 
 
-# retrieve browser version
-def get_version_of(name: str) -> Optional[Version | str]:
-    """
-    Retrieve browser version if the provided browser is installed in system.
+def give_me_details_of(name: str) -> Browser | str:
+    """Return the first matching installation or 'Browser is not installed.'."""
+    backend = _backend()
+    details = backend.get_details_of(name) if backend else None
+    return details if details is not None else "Browser is not installed."
 
-    Parameters:
-                Possible browser entries / parameters\n
-                for Linux:\n
-                chrome, chromium, firefox, opera, opera-beta, opera-developer, msedge, msedge-beta, msedge-dev
-                brave, brave-beta, brave-nightly, vivaldi, vivaldi-snapshot, min\n
-                for macOS:\n
-                chrome, chrome-canary, chromium, firefox, firefox-developer, firefox-nightly,
-                safari, opera, opera-beta, opera-developer, msedge, msedge-beta, msedge-dev, msedge-canary,
-                brave, brave-beta, brave-nightly, vivaldi, vivaldi-snapshot, min, arc, kosmik, pale-moon\n
-                for Windows:\n
-                chrome, chrome-canary, chromium, firefox, firefox-developer, firefox-nightly,
-                opera-stable, opera-beta, opera-developer, msedge, msedge-beta, msedge-dev, msedge-canary, msie,
-                brave, brave-beta, brave-nightly, vivaldi, min, pale-moon, shift, duckduckgo
-    :return: Browser description and version.
-    """
+
+def get_version_of(name: str) -> Version | str:
+    """Return the selected browser's version, or the same missing-browser message as give_me_details_of."""
     details = give_me_details_of(name)
-    if isinstance(details, dict):
-        return Version(version=details["version"])
-    return details
+    if isinstance(details, str):
+        return details
+    return Version(version=details["version"])
