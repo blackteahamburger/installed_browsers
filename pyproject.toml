@@ -26,7 +26,7 @@ python = "^3.10"
 pyxdg = { version = ">=0.27,<0.29", markers = "sys_platform == 'linux'" }
 pywin32 = { version = ">=303,<313", markers = "sys_platform == 'win32'" }
 
-[tool.poetry.dev-dependencies]
+[tool.poetry.group.dev.dependencies]
 autoflake = "^1.7.8"
 black = "^26.1.0"
 isort = "^9.0.1"
@@ -47,7 +47,7 @@ atomic = true
 
 [tool.black]
 line-length = 120
-target-version = ['py39']
+target-version = ['py310']
 include = '\.pyi?$'
 extend-exclude = """
 # A regex preceded with ^/ will apply only to files and directories
@@ -73,16 +73,9 @@ setup.py,
 """
 
 [tool.pytest.ini_options]
-addopts = """\
-    --cov=installed_browsers \
-    --cov-report=term-missing \
-    --cov-report=xml \
-    --cov-report=html \
-    -vv \
-    -x \
-    -s \
-"""
+testpaths = ["tests"]
+markers = ["integration: inspect browser registrations on the host system"]
 
 [build-system]
-requires = ["poetry-core>=1.0.0"]
+requires = ["poetry-core>=1.1.0"]
 build-backend = "poetry.core.masonry.api"

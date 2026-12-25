@@ -1,5 +1,6 @@
-"""Check the public API independently of the host browser inventory."""
+"""Check public API dispatch and the host integration."""
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -49,3 +50,17 @@ def test_unsupported_platform(monkeypatch: pytest.MonkeyPatch) -> None:
     assert api.what_is_the_default_browser() == "No browser is set to default."
     assert api.give_me_details_of("chrome") == "Browser is not installed."
     assert api.get_version_of("chrome") == "Browser is not installed."
+
+
+@pytest.mark.integration
+def test_host_inventory() -> None:
+    """Exercise native commands and APIs without assuming any particular browser is installed."""
+    assert isinstance(api.what_is_the_default_browser(), str)
+    for browser in api.browsers():
+        assert browser.keys() == {"name", "description", "location", "version"}
+        assert all(isinstance(value, str) for value in browser.values())
+        location = Path(browser["location"])
+        if browser["name"] == "safari":
+            assert location.is_dir()
+        else:
+            assert location.is_file()
