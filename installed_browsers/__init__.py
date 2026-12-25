@@ -110,8 +110,7 @@ def give_me_details_of(name: str) -> Optional[Browser | str]:
     """
     match sys.platform:
         case OS.LINUX:
-            for found in (entity for entity in linux.get_details_of(name) if entity is not None):
-                return found
+            return linux.get_details_of(name) or "Browser is not installed."
         case OS.MAC:
             for found in (entity for entity in mac.get_details_of(name) if entity is not None):
                 return found
@@ -144,15 +143,7 @@ def get_version_of(name: str) -> Optional[Version | str]:
                 brave, brave-beta, brave-nightly, vivaldi, min, pale-moon, shift, duckduckgo
     :return: Browser description and version.
     """
-    match sys.platform:
-        case OS.LINUX:
-            for found in (entity for entity in linux.get_version_of(name) if entity is not None):
-                return found
-        case OS.MAC:
-            for found in (entity for entity in mac.get_version_of(name) if entity is not None):
-                return found
-        case OS.WINDOWS:
-            for found in windows.get_version_of(name):
-                for version in found:
-                    return version
-            return "Browser is not installed."
+    details = give_me_details_of(name)
+    if isinstance(details, dict):
+        return Version(version=details["version"])
+    return details

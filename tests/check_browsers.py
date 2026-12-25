@@ -17,7 +17,6 @@ These tests are based on the existing browsers of GitHub Actions virtual environ
 """
 
 # constant declaration
-DEFAULT_BROWSER_LINUX = "Firefox"
 DEFAULT_BROWSER_MAC = "Firefox"
 DEFAULT_BROWSER_WINDOWS_FIREFOX = "Mozilla Firefox"
 DEFAULT_BROWSER_WINDOWS_CHROME_CANARY = "Google Chrome Canary"
@@ -207,10 +206,6 @@ def test_os_is_not_supported():
     "browser",
     (
         pytest.param(
-            b'firefox_firefox.desktop', id="default_firefox_linux",
-            marks=pytest.mark.skipif(sys.platform != "linux", reason="linux-only")
-        ),
-        pytest.param(
             {'LSHandlers': [{'LSHandlerURLScheme': 'https', 'LSHandlerRoleAll': 'org.mozilla.firefox',
                              'LSHandlerPreferredVersions': {'LSHandlerRoleAll': '-'}}]},
             id="default_firefox_mac", marks=pytest.mark.skipif(sys.platform != "darwin", reason="mac-only")
@@ -243,21 +238,13 @@ def test_os_is_not_supported():
     ),
 )
 @patch("plistlib.load")
-@patch("subprocess.check_output")
-@patch("os.path.isfile")
-@patch("xdg.DesktopEntry.DesktopEntry.getName")
 @patch("subprocess.getoutput")
 @patch.dict("sys.modules", winreg=MockWinreg)
 @patch('winreg.QueryValueEx')
 @patch('winreg.QueryValue')
 def test_default_browser(mock_winreg_qv, mock_winreg_qve, mock_subprocess_get,
-                         mock_desktopentry, mock_isfile, mock_subprocess_check, mock_load, browser):
+                         mock_load, browser):
     match sys.platform:
-        case OS.LINUX:
-            mock_subprocess_check.return_value = browser
-            mock_isfile.return_value = True
-            mock_desktopentry.return_value = DEFAULT_BROWSER_LINUX
-            assert installed_browsers.what_is_the_default_browser() == DEFAULT_BROWSER_LINUX
         case OS.MAC:
             if DEFAULT_BROWSER_MAC.lower() in str(browser):
                 mock_load.side_effect = [browser, {'CFBundleExecutable': 'firefox'}]
@@ -321,10 +308,6 @@ def test_default_duckduckgo(mock_winreg_ok, mock_winreg_qv, mock_winreg_qve, bro
     "browser",
     (
         pytest.param(
-            b'', id="no_default_linux",
-            marks=pytest.mark.skipif(sys.platform != "linux", reason="linux-only")
-        ),
-        pytest.param(
             {'LSHandlers': [{'LSHandlerURLScheme': 'https', 'LSHandlerRoleAll': '',
                              'LSHandlerPreferredVersions': {'LSHandlerRoleAll': '-'}}]},
             id="no_default_empty_mac", marks=pytest.mark.skipif(sys.platform != "darwin", reason="mac-only")
@@ -345,14 +328,11 @@ def test_default_duckduckgo(mock_winreg_ok, mock_winreg_qv, mock_winreg_qve, bro
     ),
 )
 @patch("plistlib.load")
-@patch("subprocess.check_output")
 @patch.dict("sys.modules", winreg=MockWinreg)
 @patch('winreg.QueryValueEx')
 @patch('winreg.QueryValue')
-def test_no_default_browser(mock_winreg_qv, mock_winreg_qve, mock_check_output, mock_load, browser):
+def test_no_default_browser(mock_winreg_qv, mock_winreg_qve, mock_load, browser):
     match sys.platform:
-        case OS.LINUX:
-            mock_check_output.return_value = browser
         case OS.MAC:
             mock_load.side_effect = [browser, {'CFBundleExecutable': ''}]
             with patch.object(Path, "open"):

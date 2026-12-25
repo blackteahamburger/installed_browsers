@@ -1,5 +1,7 @@
 from typing import TypedDict
 
+NO_DEFAULT_BROWSER = "No browser is set to default."
+
 
 class OS:
     LINUX = "linux"

@@ -1,149 +1,122 @@
 import os
 import re
+import shlex
+import shutil
 import subprocess
-from typing import Iterator, Optional
+from collections.abc import Iterator
 
+from xdg.BaseDirectory import xdg_data_dirs
 from xdg.DesktopEntry import DesktopEntry
+from xdg.Exceptions import Error as DesktopEntryError
 
-from .common import Browser, Version
+from .common import NO_DEFAULT_BROWSER, Browser
 
-# tuple of possible browsers
-# desktop entry name may be different for different architectures:
-# for example "chromium_chromium.desktop" or "chromium-browser.desktop"
-POSSIBLE_BROWSERS = (
-    ("chrome", ("google-chrome",)),
-    ("chromium", ("chromium", "chromium_chromium", "chromium-browser")),
-    ("firefox", ("firefox", "firefox_firefox")),
-    ("opera", ("opera",)),
-    ("opera-beta", ("opera-beta",)),
-    ("opera-developer", ("opera-developer",)),
-    ("msedge", ("microsoft-edge",)),
-    ("msedge-beta", ("microsoft-edge-beta",)),
-    ("msedge-dev", ("microsoft-edge-dev",)),
-    ("brave", ("brave-browser", "brave_brave")),
-    ("brave-beta", ("brave-browser-beta",)),
-    ("brave-nightly", ("brave-browser-nightly",)),
-    ("vivaldi-stable", ("vivaldi-stable",)),
-    ("vivaldi-snapshot", ("vivaldi-snapshot",)),
-    ("min", ("min",))
+# Desktop filenames vary across distributions and package formats.
+POSSIBLE_BROWSERS = {
+    "chrome": ("google-chrome",),
+    "chromium": ("chromium", "chromium_chromium", "chromium-browser"),
+    "firefox": ("firefox", "firefox_firefox"),
+    "opera": ("opera",),
+    "opera-beta": ("opera-beta",),
+    "opera-developer": ("opera-developer",),
+    "msedge": ("microsoft-edge",),
+    "msedge-beta": ("microsoft-edge-beta",),
+    "msedge-dev": ("microsoft-edge-dev",),
+    "brave": ("brave-browser", "brave_brave"),
+    "brave-beta": ("brave-browser-beta",),
+    "brave-nightly": ("brave-browser-nightly",),
+    "vivaldi-stable": ("vivaldi-stable",),
+    "vivaldi-snapshot": ("vivaldi-snapshot",),
+    "min": ("min",),
+}
+
+# pyxdg includes the user's data directory first, followed by XDG_DATA_DIRS.
+BROWSER_LOCATIONS = tuple(
+    os.path.join(directory, "applications")
+    for directory in dict.fromkeys([*xdg_data_dirs, "/var/lib/snapd/desktop"])
+    if os.path.isabs(directory)
 )
-
-# tuple of browser locations
-# $XDG_DATA_HOME and $XDG_DATA_DIRS are not always set
-BROWSER_LOCATIONS = (
-    "~/.local/share/applications",
-    "/usr/share/applications",
-    "/var/lib/snapd/desktop/applications",
-)
-
-# set version pattern with dot separation
-VERSION_PATTERN = re.compile(r"\b(\S+\.\S+)\b")
+VERSION_PATTERN = re.compile(r"(?<![\w.])\d+(?:\.\d+)+(?:esr|[ab]\d+)?\b")
 
 
-# get all installed browsers
-def browsers() -> Iterator[Browser]:
-    unique_browsers = set()
-    for browser, desktop_entries in POSSIBLE_BROWSERS:
-        for application_dir in BROWSER_LOCATIONS:
-            for desktop_entry in desktop_entries:
-                path = os.path.join(application_dir, f"{desktop_entry}.desktop")
-                if not os.path.isfile(path):
-                    continue
-                if browser in unique_browsers:
-                    continue    # pragma: no cover
-                entry = DesktopEntry(path)
-                executable_path = entry.getExec()
-                if executable_path.lower().endswith(" %u"):
-                    executable_path = executable_path[:-3].strip()
-                version = subprocess.getoutput(f"{executable_path} --version 2>&1").strip()
-                match = VERSION_PATTERN.search(version)
-                if match:
-                    version = match[0]
-                yield Browser(
-                    name=browser, description=entry.getName(), version=version, location=executable_path
-                )
-                unique_browsers.add(browser)
-
-
-# get default browser
-def what_is_the_default_browser() -> Optional[str]:
-    cmd = "xdg-settings get default-web-browser".split()
+def _output(*args: str) -> str:
     try:
-        default_browser = subprocess.check_output(cmd, stderr=subprocess.DEVNULL).decode().strip()
-    except subprocess.CalledProcessError:   # pragma: no cover
-        default_browser = "No browser is set to default."
-    if not default_browser:
-        default_browser = "No browser is set to default."
-    else:
-        default_browser = _get_browser_description(default_browser)
-    return default_browser
+        result = subprocess.run(
+            args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=True, timeout=5
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return ""
+    return result.stdout.strip()
 
 
-# check if the given browser is installed
-def do_i_have_installed(name):
-    for browser, desktop_names in (browser_record for browser_record in POSSIBLE_BROWSERS
-                                   if browser_record[0] == name):
-        for desktop_name in desktop_names:
-            for application_dir in BROWSER_LOCATIONS:
-                path = os.path.join(application_dir, f"{desktop_name}.desktop")
-                if not os.path.isfile(path):
-                    continue
+def _executable(command: str) -> str | None:
+    args = shlex.split(command)
+    # Snap desktop entries often prefix the browser with "env NAME=value".
+    if args and os.path.basename(args[0]) == "env":
+        args = args[1:]
+        while args and "=" in args[0]:
+            args = args[1:]
+    if not args or not args[0] or "=" in args[0]:
+        return None
+    executable = args[0].replace("%%", "%")
+    if os.path.dirname(executable) and not os.path.isabs(executable):
+        return None
+    return shutil.which(executable)
+
+
+def _find_entry(desktop_files: tuple[str, ...]) -> tuple[str, str] | None:
+    """Find the first usable entry, giving directory precedence over filename aliases."""
+    for directory in BROWSER_LOCATIONS:
+        for filename in desktop_files:
+            path = os.path.join(directory, filename)
+            if not os.path.isfile(path):
+                continue
+            try:
                 entry = DesktopEntry(path)
-                if entry:
-                    return True
-    return False
-
-
-# get details of a browser
-def get_details_of(name) -> Optional[Browser]:
-    for browser, desktop_names in (browser_record for browser_record in POSSIBLE_BROWSERS
-                                   if browser_record[0] == name):
-        for desktop_name in desktop_names:
-            for application_dir in BROWSER_LOCATIONS:
-                path = os.path.join(application_dir, f"{desktop_name}.desktop")
-                if not os.path.isfile(path):
+                if entry.getHidden():
                     continue
-                entry = DesktopEntry(path)
-                executable_path = entry.getExec()
-                if executable_path.lower().endswith(" %u"):
-                    executable_path = executable_path[:-3].strip()
-                version = subprocess.getoutput(f"{executable_path} --version 2>&1").strip()
-                match = VERSION_PATTERN.search(version)
-                if match:
-                    version = match[0]
-                yield Browser(
-                    name=browser, description=entry.getName(), version=version, location=executable_path
-                )
-    yield "Browser is not installed."
+                executable = _executable(entry.getExec())
+                description = entry.getName()
+            except (DesktopEntryError, OSError, ValueError):
+                continue
+            if executable and description:
+                return description, executable
+    return None
 
 
-# retrieve browser version
-def get_version_of(name) -> Optional[Version]:
-    for browser, desktop_names in (browser_record for browser_record in POSSIBLE_BROWSERS
-                                   if browser_record[0] == name):
-        for desktop_name in desktop_names:
-            for application_dir in BROWSER_LOCATIONS:
-                path = os.path.join(application_dir, f"{desktop_name}.desktop")
-                if not os.path.isfile(path):
-                    continue
-                entry = DesktopEntry(path)
-                executable_path = entry.getExec()
-                if executable_path.lower().endswith(" %u"):
-                    executable_path = executable_path[:-3].strip()
-                version = subprocess.getoutput(f"{executable_path} --version 2>&1").strip()
-                match = VERSION_PATTERN.search(version)
-                if match:
-                    version = match[0]
-                yield Version(
-                    version=version
-                )
-    yield "Browser is not installed."
+def _lookup(name: str) -> tuple[str, str, str] | None:
+    if name == "vivaldi":
+        name = "vivaldi-stable"
+    aliases = POSSIBLE_BROWSERS.get(name)
+    if not aliases:
+        return None
+    entry = _find_entry(tuple(f"{alias}.desktop" for alias in aliases))
+    return (name, *entry) if entry else None
 
 
-# determine browser description
-def _get_browser_description(desktop_name):
-    for application_dir in BROWSER_LOCATIONS:
-        path = os.path.join(application_dir, desktop_name)
-        if os.path.isfile(path):
-            entry = DesktopEntry(path)
-            return entry.getName()
+def browsers() -> Iterator[Browser]:
+    for name in POSSIBLE_BROWSERS:
+        details = get_details_of(name)
+        if details:
+            yield details
+
+
+def what_is_the_default_browser() -> str:
+    filename = _output("xdg-settings", "get", "default-web-browser")
+    if not filename.endswith(".desktop") or os.path.basename(filename) != filename:
+        return NO_DEFAULT_BROWSER
+    entry = _find_entry((filename,))
+    return entry[0] if entry else NO_DEFAULT_BROWSER
+
+
+def do_i_have_installed(name: str) -> bool:
+    return _lookup(name) is not None
+
+
+def get_details_of(name: str) -> Browser | None:
+    found = _lookup(name)
+    if not found:
+        return None
+    browser, description, executable = found
+    match = VERSION_PATTERN.search(_output(executable, "--version"))
+    return Browser(name=browser, description=description, version=match[0] if match else "", location=executable)
