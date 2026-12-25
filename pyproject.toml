@@ -1,16 +1,17 @@
-[tool.poetry]
+[project]
 name = "installed-browsers"
 version = "0.1.5"
-repository = "https://github.com/undeflorate/installed_browsers"
 description = "Python library to check installed browsers"
-authors = ["undeflorate <swanslayer@gmail.com>"]
+authors = [{ name = "undeflorate", email = "swanslayer@gmail.com" }]
 license = "MIT"
+license-files = ["LICENSE"]
 readme = "README.md"
+requires-python = ">=3.10,<4.0"
 classifiers = [
     "Development Status :: 5 - Production/Stable",
-    "License :: OSI Approved :: MIT License",
     "Topic :: Internet :: WWW/HTTP :: Browsers",
     "Topic :: Software Development :: Libraries :: Python Modules",
+    "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -18,15 +19,16 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3.15",
 ]
-
-packages = [
-    { include = "installed_browsers"},
+dependencies = [
+    "pyxdg>=0.27,<0.29; sys_platform == 'linux'",
+    "pywin32>=303,<313; sys_platform == 'win32'",
 ]
 
-[tool.poetry.dependencies]
-python = "^3.10"
-pyxdg = { version = ">=0.27,<0.29", markers = "sys_platform == 'linux'" }
-pywin32 = { version = ">=303,<313", markers = "sys_platform == 'win32'" }
+[project.urls]
+Repository = "https://github.com/undeflorate/installed_browsers"
+
+[tool.poetry]
+packages = [{ include = "installed_browsers" }]
 
 [tool.poetry.group.dev.dependencies]
 autoflake = "^1.7.8"
@@ -79,5 +81,5 @@ testpaths = ["tests"]
 markers = ["integration: inspect browser registrations on the host system"]
 
 [build-system]
-requires = ["poetry-core>=1.1.0"]
+requires = ["poetry-core>=2.2.0"]
 build-backend = "poetry.core.masonry.api"
