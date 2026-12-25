@@ -32,6 +32,9 @@ A simple python library to help you identify the installed browsers in your host
 + get specific browser details
 + get specific browser version
 
+## supported Python versions
+Python 3.10 through 3.15.
+
 ## supported operating systems
 + linux
 + macos
