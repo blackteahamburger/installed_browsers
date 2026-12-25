@@ -130,7 +130,7 @@ print(list(installed_browsers.browsers()))
 ```
 ### identify default browser
 Returns the default browser description. If no default is set or its configuration is missing,
-the result is `"No browser is set to default."`.
+the result is `"No browser is set to default."`. On Windows, an unrecognized default returns `"unknown"`.
 ```python
 import installed_browsers
 

@@ -5,6 +5,7 @@ import re
 import sys
 from collections.abc import Iterator
 from itertools import count
+from pathlib import PureWindowsPath
 from typing import Any
 
 from .common import NO_DEFAULT_BROWSER, OS, Browser
@@ -76,6 +77,7 @@ _CLIENTS = r"Software\Clients\StartMenuInternet"
 _CLASSES = r"Software\Classes"
 _USER_CHOICE = r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice"
 _OPEN_COMMAND = r"shell\open\command"
+_FIREFOX_CHANNELS = ("Mozilla Firefox", "Firefox Developer Edition", "Firefox Nightly")
 # Some clients register unquoted paths with spaces. Stop before arguments or an icon index.
 _EXECUTABLE = re.compile(r'^\s*(?:"([^"]+\.exe)"|([^"]+?\.exe))(?=$|\s|,)', re.IGNORECASE)
 
@@ -164,7 +166,7 @@ def _registered_clients(tree: int, access: int, include_unknown: bool) -> Iterat
             yield description, path
 
 
-def _appx_browser(key: Any, app_id: str) -> tuple[str, str] | None:
+def _appx_browser(key: Any, app_id: str, *, default: bool = False) -> tuple[str, str] | None:
     try:
         with winreg.OpenKey(key, rf"{app_id}\Application") as app:
             model = _string(app, "AppUserModelID")
@@ -174,7 +176,9 @@ def _appx_browser(key: Any, app_id: str) -> tuple[str, str] | None:
     if not model or not description:
         return None
     if description != "DuckDuckGo" or "DesktopBrowser" not in model:
-        return None
+        if not default:
+            return None
+        description = "unknown"
     path = _executable(_default_value(key, rf"{app_id}\{_OPEN_COMMAND}"))
     return (description, path) if path else None
 
@@ -244,13 +248,32 @@ def get_details_of(name: str) -> Browser | None:
     return _details(*installation) if installation else None
 
 
+def _firefox_channel(path: str) -> str:
+    identity = _identity(path)
+    for description, client in _installations():
+        if description in _FIREFOX_CHANNELS and _identity(client) == identity:
+            return description
+
+    # Older registrations may only supply a path with a channel-specific directory.
+    for part in reversed(PureWindowsPath(path).parent.parts):
+        for channel in _FIREFOX_CHANNELS:
+            if part.casefold() == channel.casefold():
+                return channel
+    return "Mozilla Firefox"
+
+
 def _default_firefox(prog_id: str) -> str:
-    # Each Firefox channel has a separate ProgId and icon path.
-    for tree in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
-        path = _executable(_default_value(tree, rf"{_CLASSES}\{prog_id}\DefaultIcon"))
-        if path:
-            directory = ntpath.basename(ntpath.dirname(path))
-            return directory if "firefox" in directory.lower() else "Mozilla Firefox"
+    # The icon may be a separate .ico or belong to another installation.
+    for subkey in (_OPEN_COMMAND, "DefaultIcon"):
+        for tree in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            value = _default_value(tree, rf"{_CLASSES}\{prog_id}\{subkey}")
+            if not value:
+                continue
+            path = _executable(value)
+            if path:
+                return _firefox_channel(path)
+            if subkey == _OPEN_COMMAND:
+                return NO_DEFAULT_BROWSER
     return NO_DEFAULT_BROWSER
 
 
@@ -264,7 +287,7 @@ def what_is_the_default_browser() -> str:
             return _default_firefox(prog_id)
         if prog_id.startswith("AppX"):
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _CLASSES) as classes:
-                app = _appx_browser(classes, prog_id)
+                app = _appx_browser(classes, prog_id, default=True)
                 return app[0] if app else NO_DEFAULT_BROWSER
     except OSError:
         return NO_DEFAULT_BROWSER

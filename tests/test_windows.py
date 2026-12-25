@@ -306,6 +306,24 @@ def test_duckduckgo_appx(registry: Registry, monkeypatch: pytest.MonkeyPatch) ->
     assert windows.what_is_the_default_browser() == NO_DEFAULT
 
 
+def test_unknown_appx_default_is_distinct_from_missing(registry: Registry) -> None:
+    registry.appx("AppXOther", OTHER)
+    registry.keys["user", rf"{CLASSES}\AppXOther\Application"]["AppUserModelID"] = "Vendor.DesktopBrowser_123!App"
+    registry.keys["user", CHOICE] = {"ProgId": "AppXOther"}
+    assert windows.what_is_the_default_browser() == "unknown"
+    assert list(windows.browsers()) == []
+    registry.files.clear()
+    assert windows.what_is_the_default_browser() == NO_DEFAULT
+
+
+def test_incomplete_appx_default(registry: Registry) -> None:
+    registry.appx("AppXDuck", DUCK)
+    del registry.keys["user", rf"{CLASSES}\AppXDuck\Application"]["ApplicationName"]
+    registry.keys["user", CHOICE] = {"ProgId": "AppXDuck"}
+    assert windows.what_is_the_default_browser() == NO_DEFAULT
+    assert not windows.do_i_have_installed("duckduckgo")
+
+
 @pytest.mark.parametrize(
     ("prog_id", "description"),
     [
@@ -335,6 +353,49 @@ def test_default_firefox(registry: Registry, tree: str, monkeypatch: pytest.Monk
     assert windows.what_is_the_default_browser() == "Firefox Developer Edition"
     registry.files.clear()
     assert windows.what_is_the_default_browser() == NO_DEFAULT
+
+
+@pytest.mark.parametrize(
+    ("description", "icon"),
+    [
+        ("Firefox Developer Edition", r"C:\Vendor\bin\firefox.exe"),
+        ("Firefox Nightly", r"C:\Vendor\nightly.ico"),
+        ("Firefox Nightly", r"C:\Mozilla Firefox\firefox.exe"),
+    ],
+)
+def test_firefox_command_identifies_channel_before_icon(
+    registry: Registry, monkeypatch: pytest.MonkeyPatch, description: str, icon: str
+) -> None:
+    monkeypatch.setenv("BROWSER_HOME", r"C:\Vendor\bin")
+    registry.clients("machine", [dict(OTHER, description=description, location=r"C:\Vendor\bin\firefox.exe")])
+    registry.keys["user", CHOICE] = {"ProgId": "FirefoxHTML-123"}
+    command = ("machine", rf"{CLASSES}\FirefoxHTML-123\shell\open\command")
+    registry.keys[command] = {"": r'"%BROWSER_HOME%\firefox.exe" -osint -url "%1"'}
+    registry.expandable.add(command)
+    registry.keys["machine", rf"{CLASSES}\FirefoxHTML-123\DefaultIcon"] = {"": f'"{icon}",0'}
+    registry.files.add(ntpath.normcase(icon))
+    assert windows.what_is_the_default_browser() == description
+    registry.version.assert_not_called()
+
+
+def test_stale_firefox_command_does_not_fall_back_to_valid_icon(registry: Registry) -> None:
+    registry.keys["user", CHOICE] = {"ProgId": "FirefoxURL-123"}
+    prefix = rf"{CLASSES}\FirefoxURL-123"
+    registry.keys["user", rf"{prefix}\shell\open\command"] = {"": r"C:\Removed\firefox.exe"}
+    registry.keys["machine", rf"{prefix}\DefaultIcon"] = {"": r"C:\Mozilla Firefox\firefox.exe,0"}
+    registry.files.add(ntpath.normcase(r"C:\Mozilla Firefox\firefox.exe"))
+    assert windows.what_is_the_default_browser() == NO_DEFAULT
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [(r"C:\Custom\firefox.exe", "Mozilla Firefox"), (r"C:\Firefox Nightly\bin\firefox.exe", "Firefox Nightly")],
+)
+def test_firefox_without_client_registration(registry: Registry, path: str, expected: str) -> None:
+    registry.keys["user", CHOICE] = {"ProgId": "FirefoxURL-123"}
+    registry.keys["machine", rf"{CLASSES}\FirefoxURL-123\shell\open\command"] = {"": f'"{path}" "%1"'}
+    registry.files.add(ntpath.normcase(path))
+    assert windows.what_is_the_default_browser() == expected
 
 
 @pytest.mark.parametrize(
