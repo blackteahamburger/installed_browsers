@@ -1,7 +1,9 @@
 """Test registry discovery on every platform without consulting the host registry."""
 
 import ntpath
+import os
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -26,9 +28,12 @@ class Registry:
     HKEY_CURRENT_USER = "user"
     HKEY_LOCAL_MACHINE = "machine"
     KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY = 0x20019, 0x200, 0x100
+    REG_SZ, REG_EXPAND_SZ = 1, 2
+    ExpandEnvironmentStrings = staticmethod(ntpath.expandvars)
 
     def __init__(self) -> None:
         self.keys: dict[RegistryKey, dict[str, str | None]] = {}
+        self.expandable: set[RegistryKey] = set()
         self.files: set[str] = set()
         self.opened: list[tuple[str, str, int]] = []
         self.version = Mock(return_value={"FileVersionMS": 0x10002, "FileVersionLS": 0x30004})
@@ -53,16 +58,19 @@ class Registry:
         tree, path = key
         if subkey:
             path = rf"{path}\{subkey}"
-        return self.QueryValueEx((tree, path), "")[0]
+        value, kind = self.QueryValueEx((tree, path), "")
+        if kind != self.REG_SZ:
+            raise OSError("QueryValue cannot read REG_EXPAND_SZ")
+        return value
 
-    def QueryValueEx(self, key: RegistryKey, name: str) -> tuple[str | None, int]:
+    def QueryValueEx(self, key: RegistryKey, name: str | None) -> tuple[str | None, int]:
+        name = name or ""
         if key not in self.keys or name not in self.keys[key]:
             raise FileNotFoundError(name)
-        return self.keys[key][name], 1
+        return self.keys[key][name], self.REG_EXPAND_SZ if key in self.expandable else self.REG_SZ
 
-    def stat(self, path: str) -> None:
-        if ntpath.normcase(path) not in self.files:
-            raise FileNotFoundError(path)
+    def isfile(self, path: str) -> bool:
+        return ntpath.normcase(path) in self.files
 
     def clients(self, tree: str, records: list[Record]) -> None:
         self.keys[tree, CLIENTS] = {}
@@ -92,7 +100,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> Registry:
     )
     monkeypatch.setattr(windows, "winreg", registry)
     monkeypatch.setattr(windows, "win32api", api)
-    monkeypatch.setattr(windows, "os", SimpleNamespace(stat=registry.stat))
+    monkeypatch.setattr(windows, "os", SimpleNamespace(path=SimpleNamespace(isfile=registry.isfile)))
     monkeypatch.setattr(windows, "platform", SimpleNamespace(architecture=lambda: ("64bit", "")))
     return registry
 
@@ -122,7 +130,7 @@ def test_windows_browser_enumeration(
         registry.appx(f"AppX{index}", record)
     assert list(windows.browsers()) == expected
     assert registry.version.call_count == len(expected)
-    assert registry.opened[:2] == [
+    assert [entry for entry in registry.opened if entry[1] == CLIENTS] == [
         ("user", CLIENTS, registry.KEY_READ),
         ("machine", CLIENTS, registry.KEY_READ | registry.KEY_WOW64_64KEY),
     ]
@@ -137,7 +145,7 @@ def test_single_browser_prefers_user_and_skips_unrelated_versions(registry: Regi
     assert details is not None
     assert details == EDGE
     registry.version.assert_called_once_with(EDGE["location"], "\\")
-    assert all(tree == "user" and path == CLIENTS for tree, path, _ in registry.opened)
+    assert all(tree == "user" and path.startswith(CLIENTS) for tree, path, _ in registry.opened)
 
 
 def test_missing_registrations(registry: Registry) -> None:
@@ -158,6 +166,17 @@ def test_stale_registration(registry: Registry) -> None:
     assert windows.what_is_the_default_browser() == NO_DEFAULT
 
 
+def test_directory_is_not_an_executable(registry: Registry, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    directory = tmp_path / "msedge.exe"
+    directory.mkdir()
+    monkeypatch.setattr(windows, "os", os)
+    registry.clients("machine", [dict(EDGE, location=str(directory))])
+    registry.keys["user", CHOICE] = {"ProgId": "MSEdgeHTM"}
+    assert list(windows.browsers()) == []
+    assert windows.do_i_have_installed("msedge") is False
+    assert windows.what_is_the_default_browser() == NO_DEFAULT
+
+
 def test_unreadable_version_preserves_other_clients(registry: Registry) -> None:
     registry.clients("user", [OTHER, EDGE])
     registry.version.side_effect = [OSError("No version resource"), registry.version.return_value]
@@ -165,14 +184,26 @@ def test_unreadable_version_preserves_other_clients(registry: Registry) -> None:
 
 
 @pytest.mark.parametrize(
-    "command", [r'"%BROWSER_HOME%\msedge.exe" "%1"', r'C:\Program Files\Edge\msedge.exe --url "%1"']
+    ("command", "expandable"),
+    [
+        (r'"%BROWSER_HOME%\msedge.exe" "%1"', False),
+        (r'"%BROWSER_HOME%\msedge.exe" "%1"', True),
+        (r'C:\Program Files\Edge\msedge.exe --url "%1"', False),
+    ],
 )
-def test_command_with_arguments(registry: Registry, monkeypatch: pytest.MonkeyPatch, command: str) -> None:
+def test_command_with_arguments(
+    registry: Registry, monkeypatch: pytest.MonkeyPatch, command: str, expandable: bool
+) -> None:
     monkeypatch.setenv("BROWSER_HOME", r"C:\Program Files\Edge")
     edge = dict(EDGE, location=r"C:\Program Files\Edge\msedge.exe")
     registry.clients("user", [edge])
-    registry.keys["user", rf"{CLIENTS}\Browser0\shell\open\command"][""] = command
+    key = ("user", rf"{CLIENTS}\Browser0\shell\open\command")
+    registry.keys[key][""] = command
+    if expandable:
+        registry.expandable.add(key)
+    assert windows.do_i_have_installed("msedge") is True
     assert windows.get_details_of("msedge") == edge
+    assert list(windows.browsers()) == [edge]
 
 
 @pytest.mark.parametrize("command", [None, "", '"unclosed.exe', "invalid"])
@@ -182,9 +213,19 @@ def test_malformed_command_does_not_stop_enumeration(registry: Registry, command
     assert list(windows.browsers()) == [EDGE]
 
 
-def test_duckduckgo_appx(registry: Registry) -> None:
+def test_failed_environment_expansion_skips_one_command(registry: Registry, monkeypatch: pytest.MonkeyPatch) -> None:
+    registry.clients("user", [OTHER, EDGE])
+    monkeypatch.setattr(registry, "ExpandEnvironmentStrings", Mock(side_effect=[OSError(), EDGE["location"]]))
+    assert list(windows.browsers()) == [EDGE]
+
+
+def test_duckduckgo_appx(registry: Registry, monkeypatch: pytest.MonkeyPatch) -> None:
     registry.appx("AppXOther", OTHER)
     registry.appx("AppXDuck", DUCK)
+    monkeypatch.setenv("BROWSER_HOME", r"C:\Apps")
+    command = ("user", rf"{CLASSES}\AppXDuck\shell\open\command")
+    registry.keys[command][""] = r'"%BROWSER_HOME%\DuckDuckGo.exe" "%1"'
+    registry.expandable.add(command)
     registry.keys["user", CHOICE] = {"ProgId": "AppXDuck"}
     assert windows.what_is_the_default_browser() == "DuckDuckGo"
     assert windows.do_i_have_installed("duckduckgo") is True
@@ -213,10 +254,13 @@ def test_default_browser(registry: Registry, prog_id: str, description: str) -> 
 
 
 @pytest.mark.parametrize("tree", ["user", "machine"])
-def test_default_firefox(registry: Registry, tree: str) -> None:
+def test_default_firefox(registry: Registry, tree: str, monkeypatch: pytest.MonkeyPatch) -> None:
     path = r"C:\Program Files\Firefox Developer Edition\firefox.exe"
+    monkeypatch.setenv("BROWSER_HOME", ntpath.dirname(path))
     registry.keys["user", CHOICE] = {"ProgId": "FirefoxURL-123"}
-    registry.keys[tree, rf"{CLASSES}\FirefoxURL-123\DefaultIcon"] = {"": f'"{path}",0'}
+    icon = (tree, rf"{CLASSES}\FirefoxURL-123\DefaultIcon")
+    registry.keys[icon] = {"": r'"%BROWSER_HOME%\firefox.exe",0'}
+    registry.expandable.add(icon)
     registry.files.add(ntpath.normcase(path))
     assert windows.what_is_the_default_browser() == "Firefox Developer Edition"
     registry.files.clear()
@@ -247,4 +291,4 @@ def test_32bit_registry_view(registry: Registry, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(windows.platform, "architecture", lambda: ("32bit", ""))
     registry.clients("machine", [EDGE])
     assert windows.get_details_of("msedge") == EDGE
-    assert registry.opened[-1] == ("machine", CLIENTS, registry.KEY_READ | registry.KEY_WOW64_32KEY)
+    assert ("machine", CLIENTS, registry.KEY_READ | registry.KEY_WOW64_32KEY) in registry.opened

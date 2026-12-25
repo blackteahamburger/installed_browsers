@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from itertools import count
 from typing import Any
 
-from .common import NO_DEFAULT_BROWSER, Browser, OS
+from .common import NO_DEFAULT_BROWSER, OS, Browser
 
 if sys.platform == "win32":
     import winreg
@@ -75,22 +75,42 @@ POSSIBLE_BROWSER_NAMES = {name: description for description, name in POSSIBLE_BR
 _CLIENTS = r"Software\Clients\StartMenuInternet"
 _CLASSES = r"Software\Classes"
 _USER_CHOICE = r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice"
+_OPEN_COMMAND = r"shell\open\command"
 # Some clients register unquoted paths with spaces. Stop before arguments or an icon index.
 _EXECUTABLE = re.compile(r'^\s*(?:"([^"]+\.exe)"|([^"]+?\.exe))(?=$|\s|,)', re.IGNORECASE)
 
 
-def _executable(command: str) -> str | None:
-    if not isinstance(command, str):
-        return None
-    match = _EXECUTABLE.match(command)
-    if not match:
-        return None
-    path = ntpath.expandvars(match[1] or match[2])
+def _string(key: Any, name: str = "") -> str | None:
+    # QueryValue rejects REG_EXPAND_SZ, even for a key's default value.
     try:
-        os.stat(path)
+        value, kind = winreg.QueryValueEx(key, name)
+    except OSError:
+        return None
+    if kind in (winreg.REG_SZ, winreg.REG_EXPAND_SZ) and isinstance(value, str) and value:
+        return value
+    return None
+
+
+def _default_value(key: Any, subkey: str) -> str | None:
+    try:
+        with winreg.OpenKey(key, subkey) as child:
+            return _string(child)
+    except OSError:
+        return None
+
+
+def _executable(command: str | None) -> str | None:
+    if not isinstance(command, str) or not command:
+        return None
+    # Some applications also use %VAR% in plain REG_SZ commands.
+    try:
+        match = _EXECUTABLE.match(winreg.ExpandEnvironmentStrings(command))
     except (OSError, ValueError):
         return None
-    return path
+    if not match:
+        return None
+    path = match[1] or match[2]
+    return path if os.path.isfile(path) else None
 
 
 def _create_browser_version(path: str) -> str:
@@ -116,18 +136,10 @@ def _subkeys(tree: int, path: str, access: int) -> Iterator[tuple[Any, str]]:
 
 def _registered_clients(tree: int, access: int, wanted: str | None) -> Iterator[tuple[str, str]]:
     for key, subkey in _subkeys(tree, _CLIENTS, access):
-        try:
-            description = winreg.QueryValue(key, subkey)
-        except OSError:
-            description = subkey
-        if not description or not isinstance(description, str):
-            description = subkey
+        description = _default_value(key, subkey) or subkey
         if wanted is not None and wanted != description:
             continue
-        try:
-            path = _executable(winreg.QueryValue(key, rf"{subkey}\shell\open\command"))
-        except OSError:
-            continue
+        path = _executable(_default_value(key, rf"{subkey}\{_OPEN_COMMAND}"))
         if path:
             yield description, path
 
@@ -135,18 +147,16 @@ def _registered_clients(tree: int, access: int, wanted: str | None) -> Iterator[
 def _appx_browser(key: Any, app_id: str) -> tuple[str, str] | None:
     try:
         with winreg.OpenKey(key, rf"{app_id}\Application") as app:
-            model = winreg.QueryValueEx(app, "AppUserModelID")[0]
-            if not isinstance(model, str) or "DesktopBrowser" not in model:
-                return None
-            description = winreg.QueryValueEx(app, "ApplicationName")[0]
-        if description != "DuckDuckGo":
-            return None
-        path = _executable(winreg.QueryValue(key, rf"{app_id}\shell\open\command"))
-        if path:
-            return description, path
+            model = _string(app, "AppUserModelID")
+            description = _string(app, "ApplicationName")
     except OSError:
-        pass
-    return None
+        return None
+    if not model or not description:
+        return None
+    if description != "DuckDuckGo" or "DesktopBrowser" not in model:
+        return None
+    path = _executable(_default_value(key, rf"{app_id}\{_OPEN_COMMAND}"))
+    return (description, path) if path else None
 
 
 def _installations(name: str | None = None) -> Iterator[tuple[str, str]]:
@@ -196,11 +206,7 @@ def get_details_of(name: str) -> Browser | None:
 def _default_firefox(prog_id: str) -> str:
     # Each Firefox channel has a separate ProgId and icon path.
     for tree in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
-        try:
-            with winreg.OpenKey(tree, rf"{_CLASSES}\{prog_id}\DefaultIcon") as key:
-                path = _executable(winreg.QueryValue(key, ""))
-        except OSError:
-            continue
+        path = _executable(_default_value(tree, rf"{_CLASSES}\{prog_id}\DefaultIcon"))
         if path:
             directory = ntpath.basename(ntpath.dirname(path))
             return directory if "firefox" in directory.lower() else "Mozilla Firefox"
@@ -210,8 +216,8 @@ def _default_firefox(prog_id: str) -> str:
 def what_is_the_default_browser() -> str:
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _USER_CHOICE) as key:
-            prog_id = winreg.QueryValueEx(key, "ProgId")[0]
-        if not isinstance(prog_id, str) or not prog_id:
+            prog_id = _string(key, "ProgId")
+        if not prog_id:
             return NO_DEFAULT_BROWSER
         if prog_id.startswith(("FirefoxURL-", "FirefoxHTML-")):
             return _default_firefox(prog_id)
