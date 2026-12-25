@@ -114,12 +114,7 @@ def give_me_details_of(name: str) -> Optional[Browser | str]:
         case OS.MAC:
             return mac.get_details_of(name) or "Browser is not installed."
         case OS.WINDOWS:
-            for found in windows.get_details_of(name):
-                # if found:
-                #     return found
-                for details in found:
-                   return details
-            return "Browser is not installed."
+            return windows.get_details_of(name) or "Browser is not installed."
 
 
 # retrieve browser version

@@ -1,22 +1,25 @@
+import ntpath
 import os
-import pathlib
 import platform
-from itertools import chain
-from typing import Iterator, Optional
+import re
+import sys
+from collections.abc import Iterator
+from itertools import count
+from typing import Any
 
-from .common import Browser, OS, Version
+from .common import NO_DEFAULT_BROWSER, Browser, OS
 
-try:
-    # noinspection PyUnresolvedReferences
+if sys.platform == "win32":
     import winreg
-except ImportError:     # pragma: no cover
-    import_error = "Operating system is not Windows, winreg is not imported."
 
-try:
-    # noinspection PyUnresolvedReferences
     import win32api
-except ImportError:     # pragma: no cover
-    import_error = "Operating system is not Windows, win32api is not imported."
+    from pywintypes import error as Win32Error
+else:
+    # The registry and version API are supplied by test doubles on other platforms.
+    winreg: Any = None
+    win32api: Any = None
+    Win32Error = OSError
+
 
 # dictionary of possible browsers
 POSSIBLE_BROWSERS = {
@@ -41,7 +44,7 @@ POSSIBLE_BROWSERS = {
     "Min": "min",
     "Pale Moon": "pale-moon",
     "Shift Browser": "shift",
-    "DuckDuckGo": "duckduckgo"
+    "DuckDuckGo": "duckduckgo",
 }
 
 # dictionary of default browsers
@@ -63,436 +66,164 @@ DEFAULT_BROWSER_DETAILS = {
     "VivaldiHTM": "Vivaldi",
     "Min": "Min",
     "PaleMoonURL": "Pale Moon",
-    "ShiftHTM": "Shift",
-    "duckduckgo": "DuckDuckGo"
+    "ShiftHTM": "Shift Browser",
+    "duckduckgo": "DuckDuckGo",
 }
 
-# dictionary of possible browser names
-POSSIBLE_BROWSER_NAMES = dict(
-    (value, key) for key, value in POSSIBLE_BROWSERS.items()
-)
+POSSIBLE_BROWSER_NAMES = {name: description for description, name in POSSIBLE_BROWSERS.items()}
 
-# constant declaration
-DASH = "-"
-DOT = "."
-EXECUTABLE = "exe"
-FIREFOX = "firefox"
-DUCKDUCKGO = "duckduckgo"
-DUCK_INSTALL = "AppX"
-DESKTOP_BROWSER = "DesktopBrowser"
+_CLIENTS = r"Software\Clients\StartMenuInternet"
+_CLASSES = r"Software\Classes"
+_USER_CHOICE = r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice"
+# Some clients register unquoted paths with spaces. Stop before arguments or an icon index.
+_EXECUTABLE = re.compile(r'^\s*(?:"([^"]+\.exe)"|([^"]+?\.exe))(?=$|\s|,)', re.IGNORECASE)
 
 
-# get all installed browsers
-def browsers() -> Iterator[Browser]:
-    match platform.architecture()[0]:
-        case OS.WIN32:    # pragma: no cover
-            yield from _get_unique_browsers(winreg.KEY_WOW64_32KEY)
-        case OS.WIN64:
-            yield from _get_unique_browsers(winreg.KEY_WOW64_64KEY)
-
-
-# get default browser
-def what_is_the_default_browser() -> Optional[str]:
-    description = "No browser is set to default."
-    registry_path = r'Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice'
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, registry_path) as key:
-        default_browser = winreg.QueryValueEx(key, "ProgId")[0]
-        if default_browser:
-            if DASH in default_browser:
-                return _setup_firefox_versions(default_browser)
-            elif DOT in default_browser:
-                default_browser = default_browser.split(".", 1)[0]
-            elif DUCK_INSTALL in default_browser:
-                return _search_for_default_duckduckgo(default_browser)
-            description = DEFAULT_BROWSER_DETAILS.get(default_browser, "unknown")
-            for browser in (browser_record for browser_record in POSSIBLE_BROWSERS
-                            if description == browser_record):
-                # registry is not updated when a default browser is deleted from system
-                # default browser should be checked if it is really installed
-                if not do_i_have_installed(POSSIBLE_BROWSERS[browser]):
-                    description = "No browser is set to default."
-    return description
-
-
-# check if the given browser is installed
-def do_i_have_installed(name):
-    for browser in (browser_record for browser_record in POSSIBLE_BROWSER_NAMES
-                    if name == browser_record):
-        browser_name = POSSIBLE_BROWSER_NAMES[browser]
-
-        if name == DUCKDUCKGO:
-            return _get_duckduckgo_from_registry()
-
-        match platform.architecture()[0]:
-            case OS.WIN32:  # pragma: no cover
-                is_browser_installed = _get_browser_from_registry(
-                    winreg.HKEY_LOCAL_MACHINE, winreg.KEY_READ | winreg.KEY_WOW64_32KEY, browser_name)
-            case OS.WIN64:
-                is_browser_installed = _get_browser_from_registry(
-                    winreg.HKEY_LOCAL_MACHINE, winreg.KEY_READ | winreg.KEY_WOW64_64KEY, browser_name)
-        if not is_browser_installed:
-            is_browser_installed = _get_browser_from_registry(
-                winreg.HKEY_CURRENT_USER, winreg.KEY_READ, browser_name)
-        return is_browser_installed
-    return False
-
-
-# get details of a browser
-def get_details_of(name) -> Optional[Browser | str]:
-    for browser in (browser_record for browser_record in POSSIBLE_BROWSER_NAMES
-                    if name == browser_record):
-        browser_name = POSSIBLE_BROWSER_NAMES[browser]
-
-        if name == DUCKDUCKGO:
-            yield _get_duckduckgo_details_from_registry()
-            # return
-
-        yield _get_browser_details_from_registry(winreg.HKEY_CURRENT_USER, winreg.KEY_READ, browser_name)
-        match platform.architecture()[0]:   # pragma: no cover
-            case OS.WIN32:
-                yield _get_browser_details_from_registry(
-                    winreg.HKEY_LOCAL_MACHINE, winreg.KEY_READ | winreg.KEY_WOW64_32KEY, browser_name)
-            case OS.WIN64:
-                yield _get_browser_details_from_registry(
-                    winreg.HKEY_LOCAL_MACHINE, winreg.KEY_READ | winreg.KEY_WOW64_64KEY, browser_name)
-    return "Browser is not installed."
-
-
-# retrieve browser version
-def get_version_of(name) -> Optional[Version | str]:
-    for browser in (browser_record for browser_record in POSSIBLE_BROWSER_NAMES
-                    if name == browser_record):
-        browser_name = POSSIBLE_BROWSER_NAMES[browser]
-
-        if name == DUCKDUCKGO:
-            yield _get_duckduckgo_version_from_registry()
-
-        yield _get_browser_version_from_registry(winreg.HKEY_CURRENT_USER, winreg.KEY_READ, browser_name)
-        match platform.architecture()[0]:
-            case OS.WIN32:  # pragma: no cover
-                yield _get_browser_version_from_registry(
-                    winreg.HKEY_LOCAL_MACHINE, winreg.KEY_READ | winreg.KEY_WOW64_32KEY, browser_name)
-            case OS.WIN64:
-                yield _get_browser_version_from_registry(
-                    winreg.HKEY_LOCAL_MACHINE, winreg.KEY_READ | winreg.KEY_WOW64_64KEY, browser_name)
-    return "Browser is not installed."
-
-
-# get browsers from registry
-def _get_browsers_from_registry(tree: int, access: int) -> Iterator[Browser]:
+def _executable(command: str) -> str | None:
+    if not isinstance(command, str):
+        return None
+    match = _EXECUTABLE.match(command)
+    if not match:
+        return None
+    path = ntpath.expandvars(match[1] or match[2])
     try:
-        with winreg.OpenKey(tree, r"Software\Clients\StartMenuInternet", access=access) as hkey:
-            i = 0
-            while True:
-                try:
-                    subkey = winreg.EnumKey(hkey, i)
-                    i += 1
-                except OSError:
-                    break
-                try:
-                    description = winreg.QueryValue(hkey, subkey)
-                    if not description or not isinstance(description, str):  # pragma: no cover
-                        description = subkey
-                except OSError:  # pragma: no cover
-                    description = subkey
-                try:
-                    cmd = winreg.QueryValue(hkey, rf"{subkey}\shell\open\command")
-                    cmd = cmd.strip('"')
-                    os.stat(cmd)
-                except (OSError, AttributeError, TypeError, ValueError):  # pragma: no cover
-                    continue
-                yield Browser(
-                    name=POSSIBLE_BROWSERS.get(description, "unknown"),
-                    description=description,
-                    version=_create_browser_version(cmd),
-                    location=cmd
-                )
-    except FileNotFoundError:  # pragma: no cover
-        pass
+        os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return path
 
 
-# get a single browser from registry
-def _get_browser_from_registry(tree: int, access: int, name: str):
-    try:
-        with winreg.OpenKey(tree, r"Software\Clients\StartMenuInternet", access=access) as hkey:
-            browser_found = False
-            i = 0
-            while True:
-                try:
-                    subkey = winreg.EnumKey(hkey, i)
-                    i += 1
-                except OSError:  # pragma: no cover
-                    break
-                try:
-                    description = winreg.QueryValue(hkey, subkey)
-                    if not description or not isinstance(description, str):  # pragma: no cover
-                        description = subkey
-                except OSError:  # pragma: no cover
-                    description = subkey
-                if description == name:
-                    browser_found = True
-                    break
-            return browser_found
-    except FileNotFoundError:   # pragma: no cover
-        pass
-
-
-# get browser details from registry
-def _get_browser_details_from_registry(tree: int, access: int, name: str) -> Optional[Browser | str]:
-    try:
-        with winreg.OpenKey(tree, r"Software\Clients\StartMenuInternet", access=access) as hkey:
-            i = 0
-            while True:
-                try:
-                    subkey = winreg.EnumKey(hkey, i)
-                    i += 1
-                except OSError:  # pragma: no cover
-                    break
-                try:
-                    description = winreg.QueryValue(hkey, subkey)
-                    if not description or not isinstance(description, str):  # pragma: no cover
-                        description = subkey
-                except OSError:  # pragma: no cover
-                    description = subkey
-                if description == name:
-                    try:
-                        cmd = winreg.QueryValue(hkey, rf"{subkey}\shell\open\command")
-                        cmd = cmd.strip('"')
-                        os.stat(cmd)
-                    except (OSError, AttributeError, TypeError, ValueError):  # pragma: no cover
-                        continue
-                    yield Browser(
-                        name=POSSIBLE_BROWSERS.get(description, "unknown"),
-                        description=description,
-                        version=_create_browser_version(cmd),
-                        location=cmd
-                    )
-    except FileNotFoundError:   # pragma: no cover
-        pass
-
-
-# get browser version from registry
-def _get_browser_version_from_registry(tree: int, access: int, name: str) -> Optional[Version | str]:
-    try:
-        with winreg.OpenKey(tree, r"Software\Clients\StartMenuInternet", access=access) as hkey:
-            i = 0
-            while True:
-                try:
-                    subkey = winreg.EnumKey(hkey, i)
-                    i += 1
-                except OSError:     # pragma: no cover
-                    break
-                try:
-                    description = winreg.QueryValue(hkey, subkey)
-                    if not description or not isinstance(description, str):  # pragma: no cover
-                        description = subkey
-                except OSError:  # pragma: no cover
-                    description = subkey
-                if description == name:
-                    try:
-                        cmd = winreg.QueryValue(hkey, rf"{subkey}\shell\open\command")
-                        cmd = cmd.strip('"')
-                        os.stat(cmd)
-                    except (OSError, AttributeError, TypeError, ValueError):  # pragma: no cover
-                        continue
-                    yield Version(
-                        version=_create_browser_version(cmd),
-                    )
-    except FileNotFoundError:   # pragma: no cover
-        pass
-
-
-# determine browser version
 def _create_browser_version(path: str) -> str:
-    info = win32api.GetFileVersionInfo(path, "\\")
-    ms = info["FileVersionMS"]
-    ls = info["FileVersionLS"]
-    return ".".join(map(str, (win32api.HIWORD(ms), win32api.LOWORD(ms), win32api.HIWORD(ls), win32api.LOWORD(ls))))
-
-
-# determine firefox version
-def _setup_firefox_versions(browser_id: str) -> str:
-    registry_path = str(pathlib.Path(r'Software\Classes', browser_id, "DefaultIcon"))
-    # firefox version can be installed in both local machine and current user registries
     try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, registry_path) as key:
-            firefox_path = winreg.QueryValue(key, "")
-            path_split = firefox_path.split("\\", 15)
-            for description in (name for name in path_split
-                                if FIREFOX in name.lower()
-                                and EXECUTABLE not in name.lower()):
-                return description
-    except FileNotFoundError:  # pragma: no cover
+        info = win32api.GetFileVersionInfo(path, "\\")
+        ms = info["FileVersionMS"]
+        ls = info["FileVersionLS"]
+        return ".".join(map(str, (win32api.HIWORD(ms), win32api.LOWORD(ms), win32api.HIWORD(ls), win32api.LOWORD(ls))))
+    except (OSError, Win32Error, KeyError, TypeError, ValueError):
+        # A valid executable does not necessarily include a version resource.
+        return ""
+
+
+def _subkeys(tree: int, path: str, access: int) -> Iterator[tuple[Any, str]]:
+    try:
+        with winreg.OpenKey(tree, path, access=access) as key:
+            for index in count():
+                yield key, winreg.EnumKey(key, index)
+    except OSError:
+        # Missing hive, inaccessible key, or end of enumeration.
+        return
+
+
+def _registered_clients(tree: int, access: int, wanted: str | None) -> Iterator[tuple[str, str]]:
+    for key, subkey in _subkeys(tree, _CLIENTS, access):
         try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, registry_path) as key:
-                firefox_path = winreg.QueryValue(key, "")
-                path_split = firefox_path.split("\\", 15)
-                for description in (name for name in path_split
-                                    if FIREFOX in name.lower()
-                                    and EXECUTABLE not in name.lower()):
-                    return description
-        except FileNotFoundError:  # pragma: no cover
-            pass
+            description = winreg.QueryValue(key, subkey)
+        except OSError:
+            description = subkey
+        if not description or not isinstance(description, str):
+            description = subkey
+        if wanted is not None and wanted != description:
+            continue
+        try:
+            path = _executable(winreg.QueryValue(key, rf"{subkey}\shell\open\command"))
+        except OSError:
+            continue
+        if path:
+            yield description, path
 
 
-def _get_unique_browsers(winreg_key) -> Iterator[Browser]:
+def _appx_browser(key: Any, app_id: str) -> tuple[str, str] | None:
+    try:
+        with winreg.OpenKey(key, rf"{app_id}\Application") as app:
+            model = winreg.QueryValueEx(app, "AppUserModelID")[0]
+            if not isinstance(model, str) or "DesktopBrowser" not in model:
+                return None
+            description = winreg.QueryValueEx(app, "ApplicationName")[0]
+        if description != "DuckDuckGo":
+            return None
+        path = _executable(winreg.QueryValue(key, rf"{app_id}\shell\open\command"))
+        if path:
+            return description, path
+    except OSError:
+        pass
+    return None
+
+
+def _installations(name: str | None = None) -> Iterator[tuple[str, str]]:
+    """Resolve valid installations in the same order for every query, without reading versions."""
+    if name is not None and name not in POSSIBLE_BROWSER_NAMES:
+        return
+    wanted = POSSIBLE_BROWSER_NAMES[name] if name is not None else None
+    yield from _registered_clients(winreg.HKEY_CURRENT_USER, winreg.KEY_READ, wanted)
+    view = winreg.KEY_WOW64_32KEY if platform.architecture()[0] == OS.WIN32 else winreg.KEY_WOW64_64KEY
+    yield from _registered_clients(winreg.HKEY_LOCAL_MACHINE, winreg.KEY_READ | view, wanted)
+    if name is None or name == "duckduckgo":
+        for key, subkey in _subkeys(winreg.HKEY_CURRENT_USER, _CLASSES, winreg.KEY_READ):
+            if subkey.startswith("AppX"):
+                app = _appx_browser(key, subkey)
+                if app:
+                    yield app
+
+
+def _details(description: str, path: str) -> Browser:
+    return Browser(
+        name=POSSIBLE_BROWSERS.get(description, "unknown"),
+        description=description,
+        version=_create_browser_version(path),
+        location=path,
+    )
+
+
+def browsers() -> Iterator[Browser]:
     """Yield each distinct installation once, preferring user registrations."""
-    user = _get_browsers_from_registry(winreg.HKEY_CURRENT_USER, winreg.KEY_READ)
-    machine = _get_browsers_from_registry(winreg.HKEY_LOCAL_MACHINE, winreg.KEY_READ | winreg_key)
-    seen: list[Browser] = []
-    for browser in chain(user, machine, _search_for_duckduckgo()):
-        if browser not in seen:
-            seen.append(browser.copy())
-            yield browser
+    seen: set[str] = set()
+    for description, path in _installations():
+        identity = ntpath.normcase(ntpath.normpath(path))
+        if identity not in seen:
+            seen.add(identity)
+            yield _details(description, path)
 
 
-# search for duckduckgo browser
-def _search_for_default_duckduckgo(browser_id: str) -> str:
-    registry_path = fr'Software\Classes\{browser_id}\Application'
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, registry_path) as hkey:
-        default_browser = winreg.QueryValueEx(hkey, "ApplicationName")[0]
-    return DEFAULT_BROWSER_DETAILS.get(default_browser.lower(), "unknown")
+def do_i_have_installed(name: str) -> bool:
+    return next(_installations(name), None) is not None
 
 
-def _search_for_duckduckgo() -> Iterator[Browser]:
+def get_details_of(name: str) -> Browser | None:
+    installation = next(_installations(name), None)
+    return _details(*installation) if installation else None
+
+
+def _default_firefox(prog_id: str) -> str:
+    # Each Firefox channel has a separate ProgId and icon path.
+    for tree in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(tree, rf"{_CLASSES}\{prog_id}\DefaultIcon") as key:
+                path = _executable(winreg.QueryValue(key, ""))
+        except OSError:
+            continue
+        if path:
+            directory = ntpath.basename(ntpath.dirname(path))
+            return directory if "firefox" in directory.lower() else "Mozilla Firefox"
+    return NO_DEFAULT_BROWSER
+
+
+def what_is_the_default_browser() -> str:
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes") as hkey:
-            i = 0
-            while True:
-                try:
-                    subkey = winreg.EnumKey(hkey, i)
-                    i += 1
-                except OSError:  # pragma: no cover
-                    break
-                try:
-                    description = winreg.QueryValue(hkey, subkey)
-                    if not description or not isinstance(description, str):  # pragma: no cover
-                        description = subkey
-                    if description.startswith(DUCK_INSTALL):
-                        registry_path = fr'Software\Classes\{description}\Application'
-                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, registry_path) as key:
-                            browser = winreg.QueryValueEx(key, "AppUserModelID")[0]
-                            if DESKTOP_BROWSER in browser:
-                                description = winreg.QueryValueEx(key, "ApplicationName")[0]
-                                try:
-                                    cmd = winreg.QueryValue(hkey, rf"{subkey}\shell\open\command")
-                                    cmd = cmd.strip('"')
-                                    os.stat(cmd)
-                                except (OSError, AttributeError, TypeError, ValueError):  # pragma: no cover
-                                    continue
-                                yield Browser(
-                                    name=POSSIBLE_BROWSERS.get(description, "unknown"),
-                                    description=description,
-                                    version=_create_browser_version(cmd),
-                                    location=cmd
-                                )
-                except OSError:  # pragma: no cover
-                    description = subkey
-    except FileNotFoundError:  # pragma: no cover
-         pass
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _USER_CHOICE) as key:
+            prog_id = winreg.QueryValueEx(key, "ProgId")[0]
+        if not isinstance(prog_id, str) or not prog_id:
+            return NO_DEFAULT_BROWSER
+        if prog_id.startswith(("FirefoxURL-", "FirefoxHTML-")):
+            return _default_firefox(prog_id)
+        if prog_id.startswith("AppX"):
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _CLASSES) as classes:
+                app = _appx_browser(classes, prog_id)
+                return app[0] if app else NO_DEFAULT_BROWSER
+    except OSError:
+        return NO_DEFAULT_BROWSER
 
-
-# get duckduckgo from registry
-def _get_duckduckgo_from_registry():
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes") as hkey:
-            browser_found = False
-            i = 0
-            while True:
-                try:
-                    subkey = winreg.EnumKey(hkey, i)
-                    i += 1
-                except OSError:  # pragma: no cover
-                    break
-                try:
-                    description = winreg.QueryValue(hkey, subkey)
-                    if not description or not isinstance(description, str):  # pragma: no cover
-                        description = subkey
-                    if description.startswith(DUCK_INSTALL):
-                        registry_path = fr'Software\Classes\{description}\Application'
-                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, registry_path) as key:
-                            browser = winreg.QueryValueEx(key, "AppUserModelID")[0]
-                            if DESKTOP_BROWSER in browser:
-                                browser_found = True
-                                break
-                except FileNotFoundError:  # pragma: no cover
-                    pass
-            return browser_found
-    except FileNotFoundError:  # pragma: no cover
-         pass
-
-
-# get duckduckgo details from registry
-def _get_duckduckgo_details_from_registry() -> Optional[Browser | str]:
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes") as hkey:
-            i = 0
-            while True:
-                try:
-                    subkey = winreg.EnumKey(hkey, i)
-                    i += 1
-                except OSError:  # pragma: no cover
-                    break
-                try:
-                    description = winreg.QueryValue(hkey, subkey)
-                    if not description or not isinstance(description, str):  # pragma: no cover
-                        description = subkey
-                    if description.startswith(DUCK_INSTALL):
-                        registry_path = fr'Software\Classes\{description}\Application'
-                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, registry_path) as key:
-                            browser = winreg.QueryValueEx(key, "AppUserModelID")[0]
-                            if DESKTOP_BROWSER in browser:
-                                description = winreg.QueryValueEx(key, "ApplicationName")[0]
-                                try:
-                                    cmd = winreg.QueryValue(hkey, rf"{subkey}\shell\open\command")
-                                    cmd = cmd.strip('"')
-                                    os.stat(cmd)
-                                except (OSError, AttributeError, TypeError, ValueError):  # pragma: no cover
-                                    continue
-                                yield Browser(
-                                    name=POSSIBLE_BROWSERS.get(description, "unknown"),
-                                    description=description,
-                                    version=_create_browser_version(cmd),
-                                    location=cmd
-                                )
-
-                except OSError:  # pragma: no cover
-                    description = subkey
-    except FileNotFoundError:  # pragma: no cover
-         pass
-
-
-# get duckduckgo version from registry
-def _get_duckduckgo_version_from_registry() -> Optional[Version | str]:
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes") as hkey:
-            i = 0
-            while True:
-                try:
-                    subkey = winreg.EnumKey(hkey, i)
-                    i += 1
-                except OSError:  # pragma: no cover
-                    break
-                try:
-                    description = winreg.QueryValue(hkey, subkey)
-                    if not description or not isinstance(description, str):  # pragma: no cover
-                        description = subkey
-                    if description.startswith(DUCK_INSTALL):
-                        registry_path = fr'Software\Classes\{description}\Application'
-                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, registry_path) as key:
-                            browser = winreg.QueryValueEx(key, "AppUserModelID")[0]
-                            if DESKTOP_BROWSER in browser:
-                                try:
-                                    cmd = winreg.QueryValue(hkey, rf"{subkey}\shell\open\command")
-                                    cmd = cmd.strip('"')
-                                    os.stat(cmd)
-                                except (OSError, AttributeError, TypeError, ValueError):  # pragma: no cover
-                                    continue
-                                yield Version(
-                                    version=_create_browser_version(cmd)
-                                )
-
-                except OSError:  # pragma: no cover
-                    description = subkey
-    except FileNotFoundError:  # pragma: no cover
-         pass
+    # IE.HTTP is a complete ProgId, while Chromium-based browsers may append a profile suffix.
+    description = DEFAULT_BROWSER_DETAILS.get(prog_id) or DEFAULT_BROWSER_DETAILS.get(prog_id.partition(".")[0])
+    if description is None:
+        return "unknown"
+    return description if do_i_have_installed(POSSIBLE_BROWSERS[description]) else NO_DEFAULT_BROWSER
